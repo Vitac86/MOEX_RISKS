@@ -1,0 +1,25 @@
+# Local market data and portfolios
+*.db
+*.db-*
+*.sqlite*
+*.rar
+*.zip
+*.csv
+*.jsonl
+*.log
+MOEX_test_*/
+REPORT.txt
+data/
+cache/
+.env*
+*.key
+*.pfx
+
+# Outputs and editor state
+build/
+dist/
+*.exe
+*.test
+.vscode/
+.idea/
+.DS_Store
