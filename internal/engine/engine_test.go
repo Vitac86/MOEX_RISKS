@@ -149,3 +149,101 @@ func TestRejectDuplicatePosition(t *testing.T) {
 		t.Fatal("accepted duplicate position")
 	}
 }
+
+func TestLargeLotsAndScaling(t *testing.T) {
+	d := series(10_000_000, 9_000_000, 8_000_000, 11_000_000)
+	*d.Bars[1].Funding = 1000
+	for _, dir := range []int{1, -1} {
+		c := cfg()
+		c.Positions[0].Lots = dir
+		want := run(t, d, c)
+		for _, size := range []int{1_001, 25_000, 1_000_000} {
+			c.Positions[0].Lots = dir * size
+			got := run(t, d, c)
+			for i, p := range want.Curve {
+				if got.Curve[i] != p {
+					t.Fatalf("size %d: %+v vs %+v", size, p, got.Curve[i])
+				}
+			}
+			for i, e := range got.Entries {
+				if e.Capital != int64(size)*want.Entries[i].Capital || e.Min1 != int64(size)*want.Entries[i].Min1 || e.Min2 != int64(size)*want.Entries[i].Min2 {
+					t.Fatalf("scaling: %+v", e)
+				}
+			}
+		}
+	}
+	for _, qty := range []int{0, 1_000_001, -1_000_001} {
+		c := cfg()
+		c.Positions[0].Lots = qty
+		if _, err := Run(d, c, ""); err == nil {
+			t.Fatalf("invalid quantity %d", qty)
+		}
+	}
+}
+
+func TestLargePortfolioArithmetic(t *testing.T) {
+	c := cfg()
+	c.Positions = nil
+	c.DepositBP = 100_000
+	c.Level = "H"
+	var d market.Data
+	for _, code := range market.Codes {
+		c.Positions = append(c.Positions, Position{Code: code, Lots: 1_000_000})
+		for _, bar := range series(100_000_000, 100_000_000).Bars {
+			bar.Code = code
+			d.Bars = append(d.Bars, bar)
+			d.Rates = append(d.Rates, market.Rate{Date: bar.Date, Level: "H", Asset: market.Assets[code], Stamp: bar.Date + " 12:00:00", PPM: 5_000_000})
+		}
+	}
+	r := run(t, d, c)
+	if len(r.Entries) != 1 || r.Entries[0].Capital != 3_000_000_000_000_000 || r.Entries[0].Min1 != 1_500_000_000_000_000 {
+		t.Fatal(r)
+	}
+}
+
+func TestCurveCountsAllHitsOnceAndBaseCanShrink(t *testing.T) {
+	d := series(10000, 10000, 10000, 7000)
+	c := cfg()
+	r := run(t, d, c)
+	if r.Curve[0].Base != 3 || r.Curve[0].Second != 1 || r.Curve[1].Base != 2 || r.Curve[1].Second != 1 {
+		t.Fatal(r.Curve)
+	}
+	c.Common = true
+	r = run(t, d, c)
+	if r.Curve[0].Base != 1 || r.Curve[1].Second != 0 || r.Curve[2].Second != 1 {
+		t.Fatal(r.Curve)
+	}
+}
+
+func TestEntryMarginRangeUsesCompleteCandidates(t *testing.T) {
+	c := cfg()
+	c.Horizon = 2
+	c.DepositBP = 0
+	c.Cash = 1200
+	d := series(10000, 20000, 5000, 17000, 1000)
+	r := run(t, d, c)
+	if r.MinEntryMargin != 750 || r.MaxEntryMargin != 3000 || r.Curve[1].Unfunded != 2 || r.Curve[1].Base != 1 {
+		t.Fatal(r)
+	}
+	c.Cash = 500
+	c.Common = true
+	r = run(t, d, c)
+	if r.MinEntryMargin != 1500 || r.MaxEntryMargin != 3000 || r.Curve[1].Unfunded != 2 || r.Curve[1].Base != 0 {
+		t.Fatal(r)
+	}
+	d.Bars[4].Funding = nil
+	r = run(t, d, c)
+	if r.MinEntryMargin != 1500 || r.MaxEntryMargin != 1500 || r.Curve[1].Missing != 1 {
+		t.Fatal(r)
+	}
+}
+func TestRoundShare(t *testing.T) {
+	for _, v := range []int64{0, 3, 9900, 99_999_999, 1_000_001, 100_000_005} {
+		for _, f := range []int64{1, 150000, 999999, 5000000} {
+			const d = 1_000_000
+			if roundedShare(v, f, d) != (v*f+d/2)/d {
+				t.Fatal(v, f)
+			}
+		}
+	}
+}

@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -64,4 +67,50 @@ func TestTLS(t *testing.T) {
 	if conf.RootCAs == nil || conf.InsecureSkipVerify || c.http.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("TLS / redirect policy")
 	}
+}
+
+func TestSharedRequestPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Client{interval: 200 * time.Millisecond}
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Go(func() {
+				for range 2 {
+					if err := c.waitStart(t.Context()); err != nil {
+						t.Error(err)
+					}
+					time.Sleep(120 * time.Millisecond)
+				}
+			})
+		}
+		wg.Wait()
+		if elapsed := time.Since(start); elapsed != 1120*time.Millisecond {
+			t.Fatal(elapsed)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := c.waitStart(ctx); err != context.Canceled {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestRateThrottleAndRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		c := &Client{interval: 200 * time.Millisecond, http: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			calls++
+			status := 503
+			if calls == 2 {
+				status = 429
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})}}
+		start := time.Now()
+		_, err := c.Rates(t.Context(), "2025-04-04")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 429") || calls != 2 || time.Since(start) != time.Second {
+			t.Fatal(err, calls)
+		}
+	})
 }

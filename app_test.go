@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
+	"strings"
 	"testing"
+	"time"
 )
 
 type simulated struct{ fail bool }
@@ -44,5 +46,126 @@ func TestSyncAndRecovery(t *testing.T) {
 		if x.Count != 1 || x.Last != "2025-05-06" {
 			t.Fatal(x)
 		}
+	}
+}
+
+type controlledFeed struct {
+	simulated
+	started chan string
+	release chan error
+}
+
+func (s *controlledFeed) Rates(ctx context.Context, day string) ([]market.Rate, error) {
+	select {
+	case s.started <- day:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case err := <-s.release:
+		if err != nil {
+			return nil, err
+		}
+	}
+	var out []market.Rate
+	for _, asset := range market.Assets {
+		for _, level := range "LMHE" {
+			out = append(out, market.Rate{Date: day, Asset: asset, Level: string(level), PPM: 90000, Stamp: day + " 11:00:00"})
+		}
+	}
+	return out, nil
+}
+
+func rateApp(t *testing.T) (*App, *controlledFeed) {
+	t.Helper()
+	app, err := openApp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Cancel(); app.db.Close() })
+	var bars []market.Bar
+	for _, day := range []string{"2025-04-02", "2025-04-03", "2025-04-04", "2025-04-07", "2025-04-08"} {
+		bars = append(bars, market.Bar{Date: day, Code: "USDRUBF"})
+	}
+	if err := app.db.SaveBars("USDRUBF", "2025-04-02", "2025-04-08", bars); err != nil {
+		t.Fatal(err)
+	}
+	s := &controlledFeed{started: make(chan string, 10), release: make(chan error, 10)}
+	app.source = s
+	return app, s
+}
+func (s *controlledFeed) startedDay(t *testing.T) string {
+	t.Helper()
+	select {
+	case d := <-s.started:
+		return d
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for a request")
+		return ""
+	}
+}
+func syncAsync(a *App) <-chan error {
+	done := make(chan error, 1)
+	go func() { _, err := a.Sync("rates", "", ""); done <- err }()
+	return done
+}
+func waitSync(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case e := <-done:
+		return e
+	case <-time.After(2 * time.Second):
+		t.Fatal("sync did not stop")
+		return nil
+	}
+}
+func TestRateConcurrencyCancelAndResume(t *testing.T) {
+	app, s := rateApp(t)
+	done := syncAsync(app)
+	for range 3 {
+		s.startedDay(t)
+	}
+	if _, err := app.Sync("rates", "", ""); err == nil {
+		t.Fatal("duplicate refresh accepted")
+	}
+	s.release <- nil
+	s.startedDay(t)
+	app.Cancel()
+	if err := waitSync(t, done); err != nil {
+		t.Fatal(err)
+	}
+	st, err := app.Status()
+	if err != nil || st.Rates != 1 || app.Progress() != "" {
+		t.Fatal(st, err)
+	}
+	for range 4 {
+		s.release <- nil
+	}
+	if err := waitSync(t, syncAsync(app)); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.started) != 4 {
+		t.Fatalf("retried completed date: %d", len(s.started))
+	}
+	if err := waitSync(t, syncAsync(app)); err != nil {
+		t.Fatal(err)
+	}
+	st, err = app.Status()
+	if err != nil || st.Rates != 5 || len(s.started) != 4 {
+		t.Fatal(st, err)
+	}
+}
+func TestRateLimitStopsPendingDates(t *testing.T) {
+	app, s := rateApp(t)
+	done := syncAsync(app)
+	for range 3 {
+		s.startedDay(t)
+	}
+	s.release <- errors.New("HTTP 429")
+	err := waitSync(t, done)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 429") || len(s.started) != 0 {
+		t.Fatal(err)
 	}
 }

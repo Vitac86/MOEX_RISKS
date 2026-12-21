@@ -70,7 +70,7 @@ function renderPositions(){
       head.append(remove);
     }
     const fields=el('div',undefined,'pair');
-    fields.append(numeric('Контракты',p.lots,1,1000,1,v=>{p.lots=v;queue()}));
+    fields.append(numeric('Контракты',p.lots,1,statusInfo.MaxLots,1,v=>{p.lots=v;queue()}));
     if(cfg.level==='FIX'){
       fields.append(numeric('Ставка, %',p.rate,0.0001,100,'any',v=>{p.rate=v;queue()}));
     }else{
@@ -91,11 +91,11 @@ function controls(){
 }
 function params(){
   const amt=cfg[cfg.mode];
-  if(!Number.isFinite(amt)||amt<0.01||amt>(cfg.mode==='pct'?1000:1e10))throw Error('Введите допустимую сумму или процент капитала.');
+  if(!Number.isFinite(amt)||amt<0.01||amt>(cfg.mode==='pct'?1000:statusInfo.MaxCash/100))throw Error(cfg.mode==='pct'?'Введите от 0,01 до 1 000% номинала.':'Введите сумму от 0,01 до '+fmt(statusInfo.MaxCash/100)+' ₽.');
   if(!Number.isInteger(cfg.horizon)||cfg.horizon<1||cfg.horizon>cfg.max)throw Error('Проверьте срок удержания.');
-  if(Math.abs(Math.round(amt*100)-amt*100)>0.0001)throw Error('Для капитала допустимо до двух знаков после запятой.');
+  if(Math.abs(Math.round(amt*100)-amt*100)>Math.max(0.0001,amt*100*Number.EPSILON))throw Error('Для капитала допустимо до двух знаков после запятой.');
   const positions=cfg.positions.map(p=>{
-    if(!Number.isInteger(p.lots)||p.lots<1||p.lots>1000)throw Error('Укажите от 1 до 1 000 целых контрактов.');
+    if(!Number.isInteger(p.lots)||p.lots<1||p.lots>statusInfo.MaxLots)throw Error('Укажите от 1 до '+fmt(statusInfo.MaxLots)+' целых контрактов на инструмент.');
     if(cfg.level==='FIX'&&(!Number.isFinite(p.rate)||p.rate<0.0001||p.rate>100))throw Error('Ставка должна быть больше 0 и не выше 100%.');
     if(cfg.level==='FIX'&&Math.abs(Math.round(p.rate*10000)-p.rate*10000)>0.0001)throw Error('Для ставки допустимо до четырёх знаков после запятой.');
     return {Code:p.code,Lots:p.lots*p.dir,PPM:Math.round(p.rate*10000)||0};
@@ -106,6 +106,8 @@ function params(){
 }
 function queue(){
   const id=++requestId;
+  $('cashLabel').hidden=cfg.mode!=='rub'||!Number.isFinite(cfg.rub)||cfg.rub<1000||cfg.rub>statusInfo.MaxCash/100;
+  if(!$('cashLabel').hidden)$('cashLabel').textContent=fmt(cfg.rub)+' ₽';
   $('lots').textContent=fmt(cfg.positions.reduce((s,p)=>s+(p.lots||0),0))+' контр.';
   clearTimeout(timer);
   timer=setTimeout(async()=>{
@@ -140,19 +142,41 @@ function render(){
   $('base').textContent=fmt(p.Base);
   $('excluded').textContent='Пропуски '+fmt(p.Missing)+' · Мало средств '+fmt(p.Unfunded);
   $('first').textContent=pct(p.First,p.Base);$('second').textContent=pct(p.Second,p.Base);
-  $('count1').textContent=fmt(p.First)+' из '+fmt(p.Base)+' входов';
-  $('count2').textContent=fmt(p.Second)+' из '+fmt(p.Base)+' входов';
-  $('foot').textContent='Историческая частота по дневным фиксациям. Соседние периоды перекрываются. '+(cfg.common?'Для всех точек взяты входы с историей на '+cfg.max+' сесс.':'Для каждой точки свой набор полных периодов.')+' Фактические требования брокера могут отличаться.';
+  $('count1').textContent=p.Base?fmt(p.First)+' из '+fmt(p.Base)+' входов':'Нет доступных входов';
+  $('count2').textContent=p.Base?fmt(p.Second)+' из '+fmt(p.Base)+' входов':'Нет доступных входов';
+  const need=configUsed.Common?configUsed.Max:p.Day;
+  const selection=configUsed.Common
+    ? 'У всех точек одни и те же даты входа с историей на '+fmt(need)+' торг. дн.'
+    : 'Для каждого срока берём все входы с полными данными на этот срок.';
+  const math=r.Sessions>need
+    ? fmt(r.Sessions)+' − '+fmt(need)+(p.Missing?' − '+fmt(p.Missing)+' с пропусками':'')+(p.Unfunded?' − '+fmt(p.Unfunded)+' без покрытия':'')+' = '+fmt(p.Base)+'.'
+    : 'Нужно сессий с учётом даты входа — '+fmt(need+1)+'.';
+  $('sample').textContent=selection+' Число входов для срока '+fmt(p.Day)+' торг. дн. — '+math;
+  $('outcomes').hidden=!p.Base;
+  $('periodLabel').textContent=p.Day===1?'Первый день':'С 1-го по '+fmt(p.Day)+'-й день';
+  $('safe').textContent=fmt(p.Base-p.First);
+  $('only1').textContent=fmt(p.First-p.Second);
+  $('both').textContent=fmt(p.Second);
+  const margin=p.Base+p.Unfunded
+    ? 'Модельное ГО на входе по полным периодам до проверки капитала — '+money(r.MinEntryMargin)+(r.MaxEntryMargin!==r.MinEntryMargin?'–'+money(r.MaxEntryMargin):'')+' ₽. '
+    : '';
+  $('foot').textContent=margin+'Частоты рассчитаны по дневным фиксациям. Соседние периоды перекрываются. Требования брокера могут отличаться.';
   let reason='';
   if(missing.length) reason='Нет истории '+missing.join(', ')+'. Обновите данные через ISS.';
   else if(!p.Base){
-    if(r.Sessions<=(cfg.common?cfg.max:cfg.horizon))reason='Для этого срока мало сессий. Сократите срок или расширьте период данных.';
-    else if(p.Missing)reason='Недостаточно полных данных по всем позициям.'+(cfg.level!=='FIX'?' Загрузите ставки за период. Категории доступны в модели с 01.04.2025.':'');
-    else reason='Начальный капитал не покрывает модельное ГО на доступных датах.';
+    if(r.Sessions<=need)reason=configUsed.Common?'Недостаточно сессий для единой выборки. Уменьшите максимум графика или отключите единую выборку.':'Для этого срока мало сессий. Сократите срок или расширьте период данных.';
+    else {
+      if(p.Unfunded)reason='На всех датах с полными данными капитал ниже модельного ГО. Минимальное ГО для входа — '+money(r.MinEntryMargin)+' ₽.'+
+        (configUsed.Cash?' Не хватает как минимум '+money(r.MinEntryMargin-configUsed.Cash)+' ₽.':'');
+      if(p.Missing)reason+=(reason?' ':'')+'Есть пропуски в данных портфеля.'+(cfg.level!=='FIX'?' Загрузите ставки за период. Категории доступны в модели с 01.04.2025.':'');
+    }
   }else if(!r.LastComplete||r.LastComplete<r.LastDate){
     reason='Часть последних сессий исключена из-за неполных данных портфеля.';
   }
   $('invalid').hidden=!reason;$('invalid').textContent=reason;
+  const noData=!r.Curve.some(point=>point.Base);
+  $('plot').classList.toggle('empty',noData);
+  document.querySelector('.axis').hidden=noData;
   plot();renderTable();
 }
 
@@ -174,6 +198,12 @@ function plot(){
   }
   const line=(x1,y1,x2,y2,stroke)=>node('line',{x1,y1,x2,y2,stroke});
   const label=(x,y,text,anchor='middle')=>node('text',{x,y,fill:'#61748c','font-size':11,'text-anchor':anchor},text);
+  if($('plot').classList.contains('empty')){
+    label(w/2,h/2,'Нет допустимых входов для графика');
+    svg.onpointermove=svg.onpointerleave=svg.onclick=null;
+    $('tip').hidden=true;
+    return;
+  }
   for(let i=0;i<=5;i++){
     const value=ceiling*i/5;
     line(l,y(value),r,y(value),'#e3eaf3');
@@ -195,7 +225,6 @@ function plot(){
     }
     node('path',{d,fill:'none',stroke:color,'stroke-width':2.7,'stroke-linecap':'round','stroke-linejoin':'round'});
   }
-  if(!data.some(p=>p.Base))label((l+r)/2,(b+t)/2,'Нет полных периодов');
   const rule=line(0,t,0,b,'#7c90ae');rule.setAttribute('stroke-dasharray','4 4');
   const points=series.map(([,fill])=>node('circle',{fill,r:4.5,stroke:'#fff','stroke-width':2}));
   const tip=$('tip');
@@ -208,7 +237,10 @@ function plot(){
     });
     tip.hidden=!hover;
     if(hover){
-      tip.replaceChildren(el('b','Срок '+d+' · Входов '+fmt(p.Base)),el('div','НПР1   '+pct(p.First,p.Base)+'  ('+p.First+')'),el('div','НПР2   '+pct(p.Second,p.Base)+'  ('+p.Second+')'));
+      const row=(name,n)=>el('div',name+' · '+fmt(n)+' из '+fmt(p.Base)+'  ('+pct(n,p.Base)+')');
+      tip.replaceChildren(el('b',d===1?'Первый день после входа':'С 1-го по '+fmt(d)+'-й день'));
+      if(p.Base)tip.append(row('НПР1 < 0',p.First),row('НПР2 < 0',p.Second));
+      else tip.append(el('div','Нет допустимых входов'));
       tip.style.left=(xx+tip.offsetWidth+15>w?xx-tip.offsetWidth-12:xx+12)+'px';
       tip.style.top='12px';
     }
@@ -255,7 +287,8 @@ function renderTable(){
       [...years].map(([y,v])=>[y,fmt(v.n),v.a,pct(v.a,v.n),v.b,pct(v.b,v.n)]));
   }else{
     const f=$('filter').value;
-    const items=list.filter(e=>f==='all'||(f==='a'?e.Hit1:e.Hit2)).reverse();
+    const filters={all:()=>true,a:e=>e.Hit1,b:e=>e.Hit2,only1:e=>e.Hit1&&!e.Hit2,none:e=>!e.Hit1};
+    const items=list.filter(filters[f]).reverse();
     const pages=Math.ceil(items.length/25);
     page=Math.max(0,Math.min(page,pages-1));
     table(dst,['Вход ↗','Капитал, ₽','Первый НПР1 < 0','Первый НПР2 < 0','Мин. НПР2, ₽'],
@@ -295,6 +328,10 @@ async function journal(e){
 }
 function help(){
   modal('Как читать расчёт',
+    el('h3','Что показывает кривая'),
+    el('p','Каждая точка отвечает на вопрос, у какой доли входов за первые N торговых дней хотя бы раз не хватало средств. Синяя линия показывает нехватку полного модельного ГО, оранжевая — половины ГО. Нарушение на третий день учитывается и на сроке 15 дней, даже если на четвёртый день средства восстановились.'),
+    el('p','Повторные нарушения не увеличивают счётчик. Все случаи НПР2 < 0 уже включены в НПР1 < 0. Под графиком входы разделены на три непересекающиеся группы. Щелчок по группе открывает даты.'),
+    el('p','По умолчанию у каждой точки своя база. Из-за смены дат доля может снизиться. В режиме «Единая выборка» данные должны быть полными до конца графика. Тогда набор входов неизменен и обе кривые могут только расти или оставаться на месте. Режим также меняет карточки и таблицу.'),
     el('h3','Условия входа'),
     el('p','В выбранный день сразу открываются все позиции по расчётным ценам. Один контракт соответствует 1 000 единиц валюты. Капитал задаётся в рублях либо как процент от суммы абсолютных номиналов. В последнем случае он меняется с датой входа.'),
     el('h3','Маржа и фандинг'),
@@ -315,7 +352,7 @@ function sources(){
     const b=el('button',name);b.disabled=busy;b.onclick=()=>{$('modal').close();sync(kind)};actions.append(b);
   }
   modal('Данные MOEX ISS',el('p','Источник — iss.moex.com, RFUD. Загружаются опубликованные дневные итоги по вчерашнюю дату в Москве включительно ('+date(statusInfo.Until)+'). При запуске перепроверяются последние десять календарных дней и новые даты.'),
-    tbl,el('p','История MR1 по категориям · '+fmt(statusInfo.Rates)+' дат в базе. Для выбранного периода ставки запрашиваются отдельно за каждую сессию, начиная с последних дат. Первую загрузку запустите вручную. Она может занять несколько минут. Затем при выбранной категории будут догружаться новые ставки за последние 10 дней. Загрузку можно остановить и продолжить.'),
+    tbl,el('p','История MR1 по категориям · '+fmt(statusInfo.Rates)+' дат в базе. Для выбранного периода ставки запрашиваются максимум за три даты параллельно, начиная с последних дат. Полностью загруженные сессии пропускаются. Первую загрузку запустите вручную. Она может занять несколько минут. Затем при выбранной категории будут догружаться новые ставки за последние 10 дней. Загрузку можно остановить и продолжить.'),
     el('p','Дата вверху соответствует последней полной строке текущего расчёта. Неполные строки в таблице — записи без цены или фандинга. Портфель и загруженные данные хранятся на компьютере.','note'),actions);
 }
 function notice(text,kind=''){
@@ -373,6 +410,12 @@ async function boot(){
   for(const id of ['from','to'])$(id).onchange=e=>{cfg[id]=e.target.value;queue()};
   $('all').onclick=()=>{cfg.from=initial().from;cfg.to='';controls()};
   $('since').onclick=()=>{cfg.from='2025-04-01';cfg.to='';controls()};
+  $('outcomes').onclick=e=>{
+    const f=e.target.closest('button')?.dataset.filter;
+    if(!f)return;
+    $('filter').value=f;view='list';tabs('view',view);page=0;renderTable();
+    $('filter').scrollIntoView({block:'center'});
+  };
   $('filter').onchange=()=>{page=0;renderTable()};
   $('prev').onclick=()=>{page--;renderTable()};
   $('next').onclick=()=>{page++;renderTable()};

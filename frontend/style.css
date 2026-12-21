@@ -111,3 +111,20 @@ dialog .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
  #max button{padding:0 8px}
  .overline{display:none}
 }
+#sample{margin-top:8px;line-height:1.55}
+#outcomes{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:13px;padding-top:12px}
+#periodLabel{font-size:12px;font-weight:600;color:#435875;margin-right:auto}
+#outcomes button{height:30px;font-size:12px;padding:0 10px;color:#425675;font-weight:400;border-color:var(--line)}
+#outcomes b{color:var(--ink);font-weight:650}
+#outcomes #only1{color:var(--blue)}
+#outcomes #both{color:var(--red)}
+#tip{white-space:nowrap}
+.chart-head .tabs{flex-shrink:0}
+.pair input[type=number]::-webkit-inner-spin-button{appearance:none}
+@media(max-width:1140px){
+  #outcomes{gap:5px}
+  #outcomes button{padding:0 7px;gap:5px}
+}
+#cashLabel{margin:5px 0 0 2px}
+#plot.empty{height:94px}
+#plot.empty #chart{cursor:default}

@@ -28,6 +28,7 @@
     <button data-id="pct">% номинала</button><button data-id="rub">Рубли</button>
   </div>
   <div class="field"><input type="number" step="any" id="cash" min="0.01"><span id="unit">%</span></div>
+  <p id="cashLabel" class="muted" hidden></p>
   <div class="line"><label for="level">Ставка обеспечения</label></div>
   <select id="level">
     <option value="FIX">Ввести вручную</option>
@@ -43,7 +44,7 @@
   <div class="line period"><h3>Период данных</h3><button class="link" id="all">Весь</button></div>
   <div class="date-pair"><input type="date" id="from" aria-label="Начало периода" min="2022-12-05"><input type="date" id="to" aria-label="Конец периода"></div>
   <button class="link" id="since">С 1 апреля 2025 года</button>
-  <div class="note">Фандинг учтён ежедневно. ГО оценивается по каждой позиции без межконтрактных скидок.</div>
+  <div class="note">Фандинг учтён ежедневно. Модель ГО не учитывает лимиты концентрации и межконтрактные скидки.</div>
 </aside>
 <section class="content">
   <div class="line top">
@@ -61,18 +62,25 @@
     </div>
     <div class="panel">
       <div class="line chart-head">
-        <h2>Частота нарушений по сроку</h2>
+        <h2>Доля входов с нарушением хотя бы раз</h2>
         <div class="tabs" id="max"><button data-id="30">30</button><button data-id="90">90</button><button data-id="250">250</button><button data-id="500">500</button><button data-id="1000">1 000</button></div>
       </div>
-      <div class="line legend"><div><i class="dot first"></i>НПР1 <i class="dot second"></i>НПР2</div>
-      <label class="inline"><input id="common" type="checkbox">Единая выборка для графика</label></div>
-      <div id="plot"><svg id="chart" role="img" aria-label="Доля входов с нарушениями к выбранному дню"></svg><div id="tip" hidden></div></div>
-      <div class="muted axis">Торговые дни с момента входа</div>
+      <div class="line legend"><div><i class="dot first"></i>НПР1 &lt; 0 <i class="dot second"></i>НПР2 &lt; 0</div>
+      <label class="inline"><input id="common" type="checkbox">Единая выборка</label></div>
+      <p class="muted" id="sample"></p>
+      <div id="plot"><svg id="chart" role="img" aria-describedby="sample" aria-label="Доля входов с нарушениями к выбранному дню"></svg><div id="tip" hidden></div></div>
+      <div class="muted axis">Торговые дни после входа</div>
+      <div id="outcomes" hidden>
+        <span id="periodLabel"></span>
+        <button data-filter="none">Без нарушений <b id="safe"></b></button>
+        <button data-filter="only1">Только НПР1 <b id="only1"></b></button>
+        <button data-filter="b">Оба порога <b id="both"></b></button>
+      </div>
     </div>
     <div class="panel breakdown">
       <div class="line">
         <div class="tabs" id="view"><button data-id="year">По годам</button><button data-id="list">По входам</button></div>
-        <select id="filter" hidden aria-label="Фильтр входов"><option value="all">Все входы</option><option value="a">НПР1 &lt; 0</option><option value="b">НПР2 &lt; 0</option></select>
+        <select id="filter" hidden aria-label="Фильтр входов"><option value="all">Все входы</option><option value="a">НПР1 &lt; 0</option><option value="b">НПР2 &lt; 0</option><option value="only1">Только НПР1 &lt; 0</option><option value="none">Без нарушений</option></select>
         <span class="muted" id="yearHint">Год открытия портфеля</span>
       </div>
       <div class="scroll"><table id="detail"></table></div>

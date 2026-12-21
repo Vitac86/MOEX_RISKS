@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
@@ -28,8 +29,10 @@ const endpoint = "https://iss.moex.com/iss/"
 const maxBody = 8 << 20
 
 type Client struct {
-	http  *http.Client
-	pause time.Duration
+	http     *http.Client
+	gate     sync.Mutex
+	interval time.Duration
+	next     time.Time
 }
 
 func New() (*Client, error) {
@@ -43,7 +46,7 @@ func New() (*Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	hc := &http.Client{Timeout: 25 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{http: hc, pause: 375 * time.Millisecond}, nil
+	return &Client{http: hc, interval: 200 * time.Millisecond}, nil
 }
 
 type table struct {
@@ -96,19 +99,46 @@ func (r row) scaled(k string, scale int64) (*int64, error) {
 	n := x.Num().Int64()
 	return &n, nil
 }
-func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string]table, error) {
-	for attempt := 0; attempt < 3; attempt++ {
+
+// waitStart spaces request starts without adding network and parsing time
+// to the interval. The gate is shared by every worker using this client.
+func (c *Client) waitStart(ctx context.Context) error {
+	for ctx.Err() == nil {
+		c.gate.Lock()
+		delay := time.Until(c.next)
+		if delay <= 0 {
+			c.next = time.Now().Add(c.interval)
+			c.gate.Unlock()
+			return ctx.Err()
+		}
+		c.gate.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(c.pause * time.Duration(1<<attempt)):
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return ctx.Err()
+}
+
+func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string]table, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Second << (attempt - 1)):
+			}
+		}
+		if err := c.waitStart(ctx); err != nil {
+			return nil, err
 		}
 		req, err := http.NewRequestWithContext(ctx, "GET", endpoint+path+"?"+q.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MOEXRisks/0.1")
+		req.Header.Set("User-Agent", "MOEXRisks/0.2")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err

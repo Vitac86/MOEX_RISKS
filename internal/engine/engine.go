@@ -4,9 +4,16 @@ package engine
 
 import (
 	"errors"
-	"github.com/Vitac86/MOEX_RISKS/internal/market"
+	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/Vitac86/MOEX_RISKS/internal/market"
+)
+
+const (
+	MaxLots = 1_000_000
+	MaxCash = 100_000_000_000_000 // kopecks
 )
 
 type Position struct {
@@ -39,6 +46,7 @@ type Result struct {
 	Path                              []PathDay
 	FirstDate, LastDate, LastComplete string
 	Sessions                          int
+	MinEntryMargin, MaxEntryMargin    int64 // complete candidates before capital check, selected horizon
 }
 
 func (c Config) validate() error {
@@ -48,7 +56,7 @@ func (c Config) validate() error {
 	if c.From != "" && (!market.Date(c.From) || c.From < market.First) || c.To != "" && (!market.Date(c.To) || c.From > c.To) {
 		return errors.New("проверьте границы периода")
 	}
-	if c.DepositBP < 0 || c.DepositBP > 100000 || c.DepositBP == 0 && (c.Cash < 1 || c.Cash > 1000000000000) {
+	if c.DepositBP < 0 || c.DepositBP > 100000 || c.DepositBP == 0 && (c.Cash < 1 || c.Cash > MaxCash) {
 		return errors.New("проверьте начальный капитал")
 	}
 	if c.Level != "FIX" && (len(c.Level) != 1 || !strings.Contains("LMHE", c.Level)) {
@@ -63,8 +71,8 @@ func (c Config) validate() error {
 			return errors.New("по каждому фьючерсу задайте одну чистую позицию")
 		}
 		seen[p.Code] = true
-		if p.Lots == 0 || p.Lots > 1000 || p.Lots < -1000 {
-			return errors.New("количество контрактов от 1 до 1000 на инструмент")
+		if p.Lots == 0 || p.Lots > MaxLots || p.Lots < -MaxLots {
+			return fmt.Errorf("количество контрактов от 1 до %d на инструмент", MaxLots)
 		}
 		if c.Level == "FIX" && (p.PPM <= 0 || p.PPM > 1000000) {
 			return errors.New("ручная ставка должна быть больше 0 и не выше 100%")
@@ -80,6 +88,12 @@ type session struct {
 }
 
 type rateKey struct{ date, asset string }
+
+// roundedShare computes round(value * factor / scale) for nonnegative
+// inputs. Splitting first keeps both products within int64 for large portfolios.
+func roundedShare(value, factor, scale int64) int64 {
+	return value/scale*factor + (value%scale*factor+scale/2)/scale
+}
 
 func prepare(data market.Data, c Config) []session {
 	if c.Level != "FIX" {
@@ -127,7 +141,7 @@ func prepare(data market.Data, c Config) []session {
 			notional := abs * *b.Price
 			s.gross += notional
 			s.net += qty * *b.Price
-			s.margin += (notional*ppm + 500000) / 1000000
+			s.margin += roundedShare(notional, ppm, 1_000_000)
 			if b.Funding == nil || *b.Funding > 100000000 || *b.Funding < -100000000 {
 				s.funded = false
 			} else {
@@ -172,7 +186,7 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 		}
 		money := c.Cash
 		if c.DepositBP > 0 {
-			money = (start.gross*c.DepositBP + 5000) / 10000
+			money = roundedShare(start.gross, c.DepositBP, 10_000)
 		}
 		entry := Entry{Date: start.date, Capital: money, Min1: 1 << 62, Min2: 1 << 62}
 		var funding int64
@@ -183,6 +197,12 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			if !start.priced || tail[i] < h || c.Common && tail[i] < c.Max {
 				pt.Missing++
 				continue
+			}
+			if h == c.Horizon {
+				if pt.Base+pt.Unfunded == 0 || start.margin < out.MinEntryMargin {
+					out.MinEntryMargin = start.margin
+				}
+				out.MaxEntryMargin = max(out.MaxEntryMargin, start.margin)
 			}
 			if money < start.margin {
 				pt.Unfunded++
@@ -199,6 +219,12 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			n2 := twice / 2
 			if twice < 0 && twice%2 != 0 {
 				n2--
+			}
+			// Very large cumulative funding can exceed the exact monetary
+			// range of the WebView even though the engine still fits int64.
+			const safe = 1<<52 - 1
+			if min(funding, eq, n1, n2) < -safe || max(funding, eq, n1, n2) > safe {
+				return Result{}, errors.New("сумма превышает точность отображения в копейках, уменьшите позицию или срок")
 			}
 			entry.Min1 = min(entry.Min1, n1)
 			entry.Min2 = min(entry.Min2, n2)

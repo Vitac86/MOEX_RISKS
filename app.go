@@ -38,6 +38,8 @@ type Status struct {
 	Quotes         []Coverage
 	Rates          int
 	Until, Warning string
+	MaxLots        int
+	MaxCash        int64
 }
 
 func yesterday() string {
@@ -84,7 +86,7 @@ func openApp(dir, seed string) (*App, error) {
 }
 func (a *App) Status() (Status, error) {
 	data, err := a.db.Read()
-	s := Status{Until: yesterday(), Warning: a.initError}
+	s := Status{Until: yesterday(), Warning: a.initError, MaxLots: engine.MaxLots, MaxCash: engine.MaxCash}
 	if err != nil {
 		return s, err
 	}
@@ -197,21 +199,63 @@ func (a *App) Sync(kind, from, to string) (string, error) {
 		if len(dates) == 0 {
 			return "Нет новых дат ставок в выбранном периоде", nil
 		}
-		for i, d := range dates {
-			a.note(fmt.Sprintf("Ставки · %s · %d / %d", d, i+1, len(dates)))
-			rr, err := a.source.Rates(ctx, d)
-			if ctx.Err() != nil {
-				return fmt.Sprintf("Остановлено. Сохранено сессий — %d", i), nil
-			}
-			if err == nil {
-				err = a.db.SaveRates(d, rr)
-			}
-			if err != nil {
-				return "", fmt.Errorf("ставки за %s · %w", d, err)
-			}
-		}
-		return fmt.Sprintf("Загружено дат ставок — %d", len(dates)), nil
+		return a.loadRates(ctx, dates)
 	default:
 		return "", errors.New("неизвестный тип обновления")
 	}
+}
+
+// Each rate date is independent. The ISS client spaces actual HTTP requests
+// across all workers, including cursor pages and retries.
+func (a *App) loadRates(parent context.Context, dates []string) (string, error) {
+	const workers = 3
+	ctx, stop := context.WithCancelCause(parent)
+	defer stop(nil)
+	pending := make(chan string, len(dates))
+	for _, d := range dates {
+		pending <- d
+	}
+	close(pending)
+	var wg sync.WaitGroup
+	var commit sync.Mutex
+	saved := 0
+	a.note(fmt.Sprintf("Ставки · сохранено 0 из %d", len(dates)))
+	for range min(workers, len(dates)) {
+		wg.Go(func() {
+			for d := range pending {
+				if ctx.Err() != nil {
+					return
+				}
+				rr, err := a.source.Rates(ctx, d)
+				if err != nil {
+					stop(fmt.Errorf("ставки за %s · %w", d, err))
+					return
+				}
+				// SQLite has a single writer. Finish any transaction already
+				// in progress, then report only durably committed sessions.
+				commit.Lock()
+				if ctx.Err() != nil {
+					commit.Unlock()
+					return
+				}
+				err = a.db.SaveRates(d, rr)
+				if err != nil {
+					stop(fmt.Errorf("ставки за %s · %w", d, err))
+					commit.Unlock()
+					return
+				}
+				saved++
+				a.note(fmt.Sprintf("Ставки · сохранено %d из %d · %s", saved, len(dates), d))
+				commit.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if cause := context.Cause(ctx); cause != nil {
+		if cause == context.Canceled {
+			return fmt.Sprintf("Остановлено. Сохранено сессий — %d из %d", saved, len(dates)), nil
+		}
+		return "", fmt.Errorf("%w. Сохранено сессий — %d из %d", cause, saved, len(dates))
+	}
+	return fmt.Sprintf("Загружено дат ставок — %d", saved), nil
 }
