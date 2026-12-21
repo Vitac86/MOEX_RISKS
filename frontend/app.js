@@ -1,0 +1,384 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n).toLocaleString('ru-RU');
+const money = k => (k/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const pct = (n,total) => total ? (100*n/total).toFixed(2).replace('.',',')+'%' : '—';
+const date = d => d ? d.split('-').reverse().join('.') : '—';
+const defaults = {USDRUBF:15, EURRUBF:15, CNYRUBF:8};
+const codes = Object.keys(defaults);
+const el = (tag,text,classes) => {
+  const x = document.createElement(tag);
+  if(text!==undefined)x.textContent=text;
+  if(classes)x.className=classes;
+  return x;
+};
+const explain = e=>String(e?.message || e);
+const key='moex-risks-v1';
+const initial = () => ({
+  mode:'pct', pct:20, rub:100000, level:'FIX', from:'2022-12-05', to:'',
+  horizon:15, max:250, common:false,
+  positions:[{code:'USDRUBF',dir:1,lots:1,rate:15}]
+});
+let cfg=initial(), api, statusInfo, result, configUsed, view='year', page=0, busy=false;
+let requestId=0, timer, progressTimer, highlight=null;
+try{
+  const saved=JSON.parse(localStorage.getItem(key));
+  if(saved?.positions?.length && saved.positions.every(p=>codes.includes(p.code))) cfg=saved;
+}catch{ /* Local storage may be unavailable in a restricted webview. */ }
+
+function tabs(id,value){
+  $(id).querySelectorAll('button').forEach(b=>{
+    const active=b.dataset.id===String(value);
+    b.classList.toggle('active',active);
+    b.setAttribute('aria-pressed',String(active));
+  });
+}
+function tabHandler(id,fn){
+  $(id).onclick=e=>{const v=e.target.closest('button')?.dataset.id; if(v)fn(v)};
+}
+function options(items,selected,change,label){
+  const node=el('select'); node.setAttribute('aria-label',label);
+  for(const [value,title] of items)node.add(new Option(title,value));
+  node.value=selected;
+  node.onchange=()=>change(node.value);
+  return node;
+}
+function numeric(title,value,min,max,step,change){
+  const lab=el('label',title), input=el('input');
+  Object.assign(input,{type:'number',min,max,step,value});
+  input.oninput=()=>change(input.valueAsNumber);
+  lab.append(input);
+  return lab;
+}
+function renderPositions(){
+  const dst=$('positions'); dst.replaceChildren();
+  cfg.positions.forEach((p,i)=>{
+    const row=el('div',undefined,'position'),head=el('div',undefined,'line');
+    const choices=codes.filter(s=>!cfg.positions.some(x=>x!==p&&x.code===s));
+    const ticker=options(choices.map(s=>[s,s]),p.code,s=>{
+      p.code=s;p.rate=defaults[s];renderPositions();queue();
+    },'Контракт');
+    const direction=options([['1','Лонг'],['-1','Шорт']],String(p.dir),v=>{
+      p.dir=+v; direction.classList.toggle('short',p.dir<0);queue();
+    },'Направление');
+    direction.className='direction'+(p.dir<0?' short':'');
+    head.append(ticker,direction);
+    if(cfg.positions.length>1){
+      const remove=el('button','×','close');
+      remove.setAttribute('aria-label','Удалить '+p.code);
+      remove.onclick=()=>{cfg.positions.splice(i,1);renderPositions();queue()};
+      head.append(remove);
+    }
+    const fields=el('div',undefined,'pair');
+    fields.append(numeric('Контракты',p.lots,1,1000,1,v=>{p.lots=v;queue()}));
+    if(cfg.level==='FIX'){
+      fields.append(numeric('Ставка, %',p.rate,0.0001,100,'any',v=>{p.rate=v;queue()}));
+    }else{
+      const info=el('label','Источник');
+      info.append(el('div','MR1 · ISS'));fields.append(info);
+    }
+    row.append(head,fields);dst.append(row);
+  });
+  $('add').hidden=cfg.positions.length===codes.length;
+  $('loadRates').hidden=cfg.level==='FIX';
+}
+function controls(){
+  tabs('mode',cfg.mode);tabs('max',cfg.max);tabs('view',view);
+  $('cash').value=cfg[cfg.mode];$('unit').textContent=cfg.mode==='pct'?'%':'₽';
+  for(const id of ['from','to','horizon','level'])$(id).value=cfg[id];
+  $('common').checked=cfg.common;
+  renderPositions(); queue();
+}
+function params(){
+  const amt=cfg[cfg.mode];
+  if(!Number.isFinite(amt)||amt<0.01||amt>(cfg.mode==='pct'?1000:1e10))throw Error('Введите допустимую сумму или процент капитала.');
+  if(!Number.isInteger(cfg.horizon)||cfg.horizon<1||cfg.horizon>cfg.max)throw Error('Проверьте срок удержания.');
+  if(Math.abs(Math.round(amt*100)-amt*100)>0.0001)throw Error('Для капитала допустимо до двух знаков после запятой.');
+  const positions=cfg.positions.map(p=>{
+    if(!Number.isInteger(p.lots)||p.lots<1||p.lots>1000)throw Error('Укажите от 1 до 1 000 целых контрактов.');
+    if(cfg.level==='FIX'&&(!Number.isFinite(p.rate)||p.rate<0.0001||p.rate>100))throw Error('Ставка должна быть больше 0 и не выше 100%.');
+    if(cfg.level==='FIX'&&Math.abs(Math.round(p.rate*10000)-p.rate*10000)>0.0001)throw Error('Для ставки допустимо до четырёх знаков после запятой.');
+    return {Code:p.code,Lots:p.lots*p.dir,PPM:Math.round(p.rate*10000)||0};
+  });
+  return {Positions:positions,Level:cfg.level,From:cfg.from,To:cfg.to,
+    Cash:cfg.mode==='rub'?Math.round(amt*100):0, DepositBP:cfg.mode==='pct'?Math.round(amt*100):0,
+    Horizon:cfg.horizon,Max:cfg.max,Common:cfg.common};
+}
+function queue(){
+  const id=++requestId;
+  $('lots').textContent=fmt(cfg.positions.reduce((s,p)=>s+(p.lots||0),0))+' контр.';
+  clearTimeout(timer);
+  timer=setTimeout(async()=>{
+    try{
+      const input=params();
+      const model=await api.Calculate(input,'');
+      if(id!==requestId)return;
+      result=model;configUsed=input;page=0;highlight=null;
+      $('invalid').hidden=true;$('result').hidden=false;
+      try{localStorage.setItem(key,JSON.stringify(cfg))}catch{}
+      render();
+    }catch(err){
+      if(id!==requestId)return;
+      result=null;
+      $('invalid').textContent=explain(err);$('invalid').hidden=false;$('result').hidden=true;
+    }
+  },110);
+}
+function setDay(v){
+  cfg.horizon=v;
+  if(v>cfg.max&&v<=1000)cfg.max=[30,90,250,500,1000].find(x=>x>=v);
+  tabs('max',cfg.max);queue();
+}
+function choose(v){$('horizon').value=v;setDay(v)}
+function render(){
+  const r=result,p=r.Curve[configUsed.Horizon-1];
+  const missing=cfg.positions.filter(pos=>!statusInfo?.Quotes?.some(q=>q.Code===pos.code&&q.Count)).map(pos=>pos.code);
+  $('asof').textContent=r.LastComplete?'Данные по '+date(r.LastComplete):'Источники данных';
+  $('dataDot').classList.toggle('warn',!r.LastComplete||r.LastComplete!==r.LastDate||r.LastComplete<statusInfo?.Until);
+  $('range').textContent=(r.Sessions?date(r.FirstDate)+' — '+date(r.LastDate)+'  ·  '+fmt(r.Sessions)+' сесс.':'Нет сессий')+
+    (cfg.level==='FIX'?'  ·  Ручные ставки':'  ·  '+$('level').selectedOptions[0].textContent);
+  $('base').textContent=fmt(p.Base);
+  $('excluded').textContent='Пропуски '+fmt(p.Missing)+' · Мало средств '+fmt(p.Unfunded);
+  $('first').textContent=pct(p.First,p.Base);$('second').textContent=pct(p.Second,p.Base);
+  $('count1').textContent=fmt(p.First)+' из '+fmt(p.Base)+' входов';
+  $('count2').textContent=fmt(p.Second)+' из '+fmt(p.Base)+' входов';
+  $('foot').textContent='Историческая частота по дневным фиксациям. Соседние периоды перекрываются. '+(cfg.common?'Для всех точек взяты входы с историей на '+cfg.max+' сесс.':'Для каждой точки свой набор полных периодов.')+' Фактические требования брокера могут отличаться.';
+  let reason='';
+  if(missing.length) reason='Нет истории '+missing.join(', ')+'. Обновите данные через ISS.';
+  else if(!p.Base){
+    if(r.Sessions<=(cfg.common?cfg.max:cfg.horizon))reason='Для этого срока мало сессий. Сократите срок или расширьте период данных.';
+    else if(p.Missing)reason='Недостаточно полных данных по всем позициям.'+(cfg.level!=='FIX'?' Загрузите ставки за период. Категории доступны в модели с 01.04.2025.':'');
+    else reason='Начальный капитал не покрывает модельное ГО на доступных датах.';
+  }else if(!r.LastComplete||r.LastComplete<r.LastDate){
+    reason='Часть последних сессий исключена из-за неполных данных портфеля.';
+  }
+  $('invalid').hidden=!reason;$('invalid').textContent=reason;
+  plot();renderTable();
+}
+
+function plot(){
+  if(!result||!configUsed)return;
+  const svg=$('chart'),w=svg.clientWidth,h=svg.clientHeight;
+  if(!w||!h)return;
+  const l=46,r=w-17,t=12,b=h-27,data=result.Curve,max=data.length;
+  const x=d=>l+(r-l)*(d-1)/(max-1);
+  const peak=Math.max(...data.map(p=>p.Base?100*p.First/p.Base:0));
+  const ceiling=[5,10,20,25,50,75,100].find(v=>v>=peak)||100;
+  const y=v=>b-(b-t)*v/ceiling;
+  svg.replaceChildren();svg.setAttribute('viewBox','0 0 '+w+' '+h);
+  function node(tag,attrs,label){
+    const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [key,val] of Object.entries(attrs))e.setAttribute(key,val);
+    if(label!==undefined)e.textContent=label;
+    svg.append(e);return e;
+  }
+  const line=(x1,y1,x2,y2,stroke)=>node('line',{x1,y1,x2,y2,stroke});
+  const label=(x,y,text,anchor='middle')=>node('text',{x,y,fill:'#61748c','font-size':11,'text-anchor':anchor},text);
+  for(let i=0;i<=5;i++){
+    const value=ceiling*i/5;
+    line(l,y(value),r,y(value),'#e3eaf3');
+    label(l-8,y(value)+4,value+'%','end');
+  }
+  const step=[1,2,5,10,15,20,25,30,50,100,125,200,250].find(n=>max%n===0&&n>=(max-1)*53/(r-l))||250;
+  label(l,b+20,'1');
+  for(let d=step;d<max;d+=step){
+    if(x(d)-l>24 && r-x(d)>35)label(x(d),b+20,d);
+  }
+  label(r,b+20,max);
+  const series=[['First','#245bec'],['Second','#d6502e']];
+  for(const [key,color] of series){
+    let d='',pen=false;
+    for(const p of data){
+      if(!p.Base){pen=false;continue}
+      d+=(pen?'L':'M')+x(p.Day).toFixed(2)+' '+y(p[key]*100/p.Base).toFixed(2);
+      pen=true;
+    }
+    node('path',{d,fill:'none',stroke:color,'stroke-width':2.7,'stroke-linecap':'round','stroke-linejoin':'round'});
+  }
+  if(!data.some(p=>p.Base))label((l+r)/2,(b+t)/2,'Нет полных периодов');
+  const rule=line(0,t,0,b,'#7c90ae');rule.setAttribute('stroke-dasharray','4 4');
+  const points=series.map(([,fill])=>node('circle',{fill,r:4.5,stroke:'#fff','stroke-width':2}));
+  const tip=$('tip');
+  function mark(d,hover){
+    const p=data[d-1];const xx=x(d);
+    rule.setAttribute('x1',xx);rule.setAttribute('x2',xx);
+    series.forEach(([key],i)=>{
+      points[i].setAttribute('cx',xx);
+      points[i].setAttribute('cy',p.Base?y(p[key]*100/p.Base):-20);
+    });
+    tip.hidden=!hover;
+    if(hover){
+      tip.replaceChildren(el('b','Срок '+d+' · Входов '+fmt(p.Base)),el('div','НПР1   '+pct(p.First,p.Base)+'  ('+p.First+')'),el('div','НПР2   '+pct(p.Second,p.Base)+'  ('+p.Second+')'));
+      tip.style.left=(xx+tip.offsetWidth+15>w?xx-tip.offsetWidth-12:xx+12)+'px';
+      tip.style.top='12px';
+    }
+  }
+  const day=e=>Math.min(max,Math.max(1,1+Math.round((e.clientX-svg.getBoundingClientRect().left-l)*(max-1)/(r-l))));
+  svg.onpointermove=e=>{highlight=day(e);mark(highlight,true)};
+  svg.onpointerleave=()=>{highlight=null;mark(configUsed.Horizon,false)};
+  svg.onclick=e=>choose(day(e));
+  mark(highlight||configUsed.Horizon,!!highlight);
+}
+
+function table(node,headers,rows){
+  const head=el('thead'), line=el('tr'), body=el('tbody');
+  for(const name of headers)line.append(el('th',name));
+  head.append(line);
+  for(const items of rows){
+    const tr=el('tr');
+    for(const value of items){
+      const td=el('td');
+      if(value instanceof Node)td.append(value);
+      else{
+        td.textContent=value;
+        if(String(value).startsWith('-'))td.className='negative';
+      }
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  node.replaceChildren(head,body);
+}
+function renderTable(){
+  if(!result)return;
+  const list=result.Entries, dst=$('detail');
+  $('filter').hidden=view!=='list';$('yearHint').hidden=view!=='year';$('pager').hidden=true;
+  if(view==='year'){
+    const years=new Map();
+    for(const row of list){
+      const y=row.Date.slice(0,4);
+      if(!years.has(y))years.set(y,{n:0,a:0,b:0});
+      const v=years.get(y);
+      v.n++;if(row.Hit1)v.a++;if(row.Hit2)v.b++;
+    }
+    table(dst,['Год входа','Входы','НПР1 < 0','Доля НПР1','НПР2 < 0','Доля НПР2'],
+      [...years].map(([y,v])=>[y,fmt(v.n),v.a,pct(v.a,v.n),v.b,pct(v.b,v.n)]));
+  }else{
+    const f=$('filter').value;
+    const items=list.filter(e=>f==='all'||(f==='a'?e.Hit1:e.Hit2)).reverse();
+    const pages=Math.ceil(items.length/25);
+    page=Math.max(0,Math.min(page,pages-1));
+    table(dst,['Вход ↗','Капитал, ₽','Первый НПР1 < 0','Первый НПР2 < 0','Мин. НПР2, ₽'],
+      items.slice(page*25,(page+1)*25).map(e=>{
+        const link=el('button',date(e.Date),'link');
+        link.onclick=()=>journal(e);
+        return [link,money(e.Capital),date(e.Hit1),date(e.Hit2),money(e.Min2)];
+      }));
+    $('pager').hidden=pages<=1;
+    $('page').textContent=(page+1)+' / '+pages;
+    $('prev').disabled=!page;$('next').disabled=page>=pages-1;
+  }
+  if(!dst.tBodies[0].rows.length)dst.insertRow().append(el('td','Нет входов'));
+  dst.parentElement.scrollTop=0;
+}
+function modal(title,...body){
+  $('modalTitle').textContent=title;
+  $('modalBody').replaceChildren(...body);
+  if(!$('modal').open)$('modal').showModal();
+}
+async function journal(e){
+  try{
+    const snapshot=configUsed;
+    const res=await api.Calculate(snapshot,e.Date);
+    const current=res.Entries.find(v=>v.Date===e.Date);
+    if(!current||current.Capital!==e.Capital||current.Min1!==e.Min1||current.Min2!==e.Min2){
+      queue();throw Error('Данные изменились во время обновления. Откройте дату повторно.');
+    }
+    const tbl=el('table'), sc=el('div',undefined,'scroll');
+    table(tbl,['День','Дата','Цена Δ, ₽','Фандинг*, ₽','Средства, ₽','ГО, ₽','НПР1, ₽','НПР2, ₽'],
+      res.Path.map(r=>[r.Day,date(r.Date),money(r.Move),money(r.Funding),money(r.Equity),money(r.Margin),money(r.NPR1),money(r.NPR2)]));
+    sc.append(tbl);
+    modal('Вход '+date(e.Date)+' · '+snapshot.Horizon+' сесс.',
+      el('p','Начальный капитал '+money(e.Capital)+' ₽. '+snapshot.Positions.map(p=>p.Code+' × '+p.Lots).join(', ')),
+      sc,el('p','* Изменение стоимости и фандинг накоплены со входа. Положительный фандинг — расход портфеля, отрицательный — поступление.','muted'));
+  }catch(err){modal('Журнал недоступен',el('p',explain(err)))}
+}
+function help(){
+  modal('Как читать расчёт',
+    el('h3','Условия входа'),
+    el('p','В выбранный день сразу открываются все позиции по расчётным ценам. Один контракт соответствует 1 000 единиц валюты. Капитал задаётся в рублях либо как процент от суммы абсолютных номиналов. В последнем случае он меняется с датой входа.'),
+    el('h3','Маржа и фандинг'),
+    el('p','Маржа позиции равна абсолютному количеству контрактов × 1 000 × текущая расчётная цена × ставка. Используется ваша постоянная ставка или MR1 выбранной категории на конкретный день. Для ISS берётся последняя доступная запись с отметкой времени не позднее 23:59:59 этой торговой даты. Даты до 01.04.2025 исключаются в режиме категорий.'),
+    el('p','Фандинг начисляется со следующей сессии. Дневной результат равен количеству со знаком × 1 000 × (изменение расчётной цены − SWAPRATE). Положительная ставка уменьшает средства лонга. Отсутствие значения исключает затронутые периоды, ноль допустим.'),
+    el('p','НПР1 равен средствам минус сумма модельного ГО. Для НПР2 вычитается половина этой суммы. Условие события строго ниже нуля. Нет корректировок за концентрацию, межконтрактных скидок, комиссий, пополнений, заявок и принудительного закрытия. Результат оценочный, особенно для крупных позиций.'),
+    el('h3','Выборка'),
+    el('p','Срок N означает N следующих сессий после входа. В знаменателе все входы, для которых достаточно стартовых средств и известны данные на весь срок. В числителе входы с нарушением хотя бы в одну из этих сессий. Одна дата может попасть в оба числителя. Соседние периоды перекрываются.'),
+    el('p','Календарь построен по объединению дат загруженных серий. Если день отсутствует во всех ответах ISS, пропуск может остаться незамеченным. Единая выборка фиксирует набор входов по максимальному сроку графика.'),
+    el('p','По входам → дата открывает дневной журнал. По горизонтальной оси графика можно выбрать срок щелчком. Частота по истории не прогнозирует вероятность ликвидации.','note'));
+}
+function sources(){
+  const tbl=el('table');
+  table(tbl,['Контракт','Начало','Последняя дата','Сессии','Неполные строки'],
+    statusInfo.Quotes.map(q=>[q.Code,date(q.First),date(q.Last),q.Count,q.Gaps]));
+  const actions=el('div',undefined,'actions');
+  for(const [kind,name] of [['reload','Перезагрузить историю'],['rates','Догрузить ставки за период']]){
+    const b=el('button',name);b.disabled=busy;b.onclick=()=>{$('modal').close();sync(kind)};actions.append(b);
+  }
+  modal('Данные MOEX ISS',el('p','Источник — iss.moex.com, RFUD. Загружаются опубликованные дневные итоги по вчерашнюю дату в Москве включительно ('+date(statusInfo.Until)+'). При запуске перепроверяются последние десять календарных дней и новые даты.'),
+    tbl,el('p','История MR1 по категориям · '+fmt(statusInfo.Rates)+' дат в базе. Для выбранного периода ставки запрашиваются отдельно за каждую сессию, начиная с последних дат. Первую загрузку запустите вручную. Она может занять несколько минут. Затем при выбранной категории будут догружаться новые ставки за последние 10 дней. Загрузку можно остановить и продолжить.'),
+    el('p','Дата вверху соответствует последней полной строке текущего расчёта. Неполные строки в таблице — записи без цены или фандинга. Портфель и загруженные данные хранятся на компьютере.','note'),actions);
+}
+function notice(text,kind=''){
+  $('notice').className=kind;
+  $('notice').textContent=text;
+  $('notice').hidden=!text;
+}
+async function sync(kind){
+  if(busy)return;
+  busy=true;
+  $('refresh').classList.add('busy');$('refresh').querySelector('span').textContent='Остановить';
+  $('loadRates').disabled=true;
+  notice('Подключение к MOEX ISS…','progress');
+  const from=cfg.from,to=cfg.to;
+  progressTimer=setInterval(async()=>{
+    try{const msg=await api.Progress();if(busy&&msg)notice(msg,'progress')}catch{}
+  },500);
+  try{
+    const msg=await api.Sync(kind,from,to);
+    if((kind==='quotes'||kind==='reload')&&cfg.level!=='FIX'&&statusInfo.Rates){
+      await api.Sync('recent',from,to);
+    }
+    notice(msg,'ok');
+    setTimeout(()=>{if($('notice').className==='ok'&&!busy)notice('')},4000);
+  }catch(err){
+    notice('Обновление не завершено. Показаны сохранённые данные. '+explain(err));
+  }finally{
+    clearInterval(progressTimer);busy=false;$('loadRates').disabled=false;
+    $('refresh').classList.remove('busy');$('refresh').querySelector('span').textContent='Обновить';
+    try{statusInfo=await api.Status();queue()}catch(err){notice(explain(err))}
+  }
+}
+async function boot(){
+  api=window.go?.main?.App;
+  if(!api){notice('Откройте приложение MOEX Risks. Прямому запуску HTML недоступна локальная база.');return}
+  statusInfo=await api.Status();
+  $('help').onclick=help;$('data').onclick=sources;
+  $('modal').querySelector('.close').onclick=()=>$('modal').close();
+  $('refresh').onclick=()=>busy?api.Cancel():sync('quotes');
+  $('loadRates').onclick=()=>sync('rates');
+  $('reset').onclick=()=>{cfg=initial();view='year';$('filter').value='all';controls()};
+  tabHandler('mode',value=>{cfg.mode=value;controls()});
+  tabHandler('max',value=>{cfg.max=+value;cfg.horizon=Math.min(cfg.horizon,cfg.max);controls()});
+  tabHandler('view',value=>{view=value;tabs('view',view);page=0;renderTable()});
+  $('add').onclick=()=>{
+    const code=['CNYRUBF','EURRUBF','USDRUBF'].find(s=>!cfg.positions.some(p=>p.code===s));
+    if(code){cfg.positions.push({code,lots:1,dir:1,rate:defaults[code]});renderPositions();queue()}
+  };
+  $('cash').oninput=e=>{cfg[cfg.mode]=e.target.valueAsNumber;queue()};
+  $('level').onchange=e=>{cfg.level=e.target.value;renderPositions();queue()};
+  $('horizon').oninput=e=>setDay(e.target.valueAsNumber||0);
+  $('minus').onclick=()=>choose(Math.max(1,(cfg.horizon||1)-1));
+  $('plus').onclick=()=>choose(Math.min(1000,(cfg.horizon||0)+1));
+  $('common').onchange=e=>{cfg.common=e.target.checked;queue()};
+  for(const id of ['from','to'])$(id).onchange=e=>{cfg[id]=e.target.value;queue()};
+  $('all').onclick=()=>{cfg.from=initial().from;cfg.to='';controls()};
+  $('since').onclick=()=>{cfg.from='2025-04-01';cfg.to='';controls()};
+  $('filter').onchange=()=>{page=0;renderTable()};
+  $('prev').onclick=()=>{page--;renderTable()};
+  $('next').onclick=()=>{page++;renderTable()};
+  new ResizeObserver(plot).observe($('chart'));
+  controls();
+  if(statusInfo.Warning)notice(statusInfo.Warning);
+  else await sync('quotes');
+}
+window.addEventListener('load',()=>boot().catch(err=>notice(explain(err))));

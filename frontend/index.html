@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MOEX Risks</title>
+  <link href="style.css" rel="stylesheet">
+  <script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" fill="#2558ed" rx="9"/><path d="M7 25V16L12 12V25ZM15 25V12L20 8V25ZM23 25V7L28 11V25Z" fill="white"/></svg>
+    MOEX <span>Risks</span>
+  </div>
+  <span class="overline">Срочный рынок</span>
+  <div class="spacer"></div>
+  <button class="quiet" id="help">Методика</button>
+  <button id="data"><i class="dot" id="dataDot"></i><span id="asof">Источники</span></button>
+  <button class="primary" id="refresh"><svg viewBox="0 0 24 24" width="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 5v6h-6M4 19v-6h6M20 11A8 8 0 0 0 5 8M4 13a8 8 0 0 0 15 3"/></svg><span>Обновить</span></button>
+</header>
+<div id="notice" hidden role="status"></div>
+<main>
+<aside>
+  <div class="line"><h2>Портфель</h2><button id="reset" class="link">Сбросить</button></div>
+  <label for="cash">Начальный капитал</label>
+  <div class="tabs" id="mode">
+    <button data-id="pct">% номинала</button><button data-id="rub">Рубли</button>
+  </div>
+  <div class="field"><input type="number" step="any" id="cash" min="0.01"><span id="unit">%</span></div>
+  <div class="line"><label for="level">Ставка обеспечения</label></div>
+  <select id="level">
+    <option value="FIX">Ввести вручную</option>
+    <option value="H">ISS · КПУР</option>
+    <option value="M">ISS · КСУР</option>
+    <option value="L">ISS · КНУР</option>
+    <option value="E">ISS · КОУР</option>
+  </select>
+  <button id="loadRates" class="link" hidden>Загрузить ставки за период</button>
+  <div class="line positions"><h3>Позиции</h3><span class="muted" id="lots"></span></div>
+  <section id="positions"></section>
+  <button class="add" id="add">＋ Добавить позицию</button>
+  <div class="line period"><h3>Период данных</h3><button class="link" id="all">Весь</button></div>
+  <div class="date-pair"><input type="date" id="from" aria-label="Начало периода" min="2022-12-05"><input type="date" id="to" aria-label="Конец периода"></div>
+  <button class="link" id="since">С 1 апреля 2025 года</button>
+  <div class="note">Фандинг учтён ежедневно. ГО оценивается по каждой позиции без межконтрактных скидок.</div>
+</aside>
+<section class="content">
+  <div class="line top">
+    <div><h1>Риск портфеля</h1><p class="muted" id="range">Историческая частота нарушений</p></div>
+    <div class="horizon"><label for="horizon">Срок, торг. дней</label>
+      <div class="step"><button id="minus" aria-label="На день меньше">−</button><input id="horizon" type="number" min="1" max="1000"><button id="plus" aria-label="На день больше">+</button></div>
+    </div>
+  </div>
+  <div id="invalid" role="alert" hidden></div>
+  <div id="result">
+    <div class="cards">
+      <article><div>Доступные входы</div><strong id="base">—</strong><small id="excluded"></small></article>
+      <article class="first"><div><i class="dot"></i>НПР1 &lt; 0</div><strong id="first">—</strong><small id="count1"></small></article>
+      <article class="second"><div><i class="dot"></i>НПР2 &lt; 0</div><strong id="second">—</strong><small id="count2"></small></article>
+    </div>
+    <div class="panel">
+      <div class="line chart-head">
+        <h2>Частота нарушений по сроку</h2>
+        <div class="tabs" id="max"><button data-id="30">30</button><button data-id="90">90</button><button data-id="250">250</button><button data-id="500">500</button><button data-id="1000">1 000</button></div>
+      </div>
+      <div class="line legend"><div><i class="dot first"></i>НПР1 <i class="dot second"></i>НПР2</div>
+      <label class="inline"><input id="common" type="checkbox">Единая выборка для графика</label></div>
+      <div id="plot"><svg id="chart" role="img" aria-label="Доля входов с нарушениями к выбранному дню"></svg><div id="tip" hidden></div></div>
+      <div class="muted axis">Торговые дни с момента входа</div>
+    </div>
+    <div class="panel breakdown">
+      <div class="line">
+        <div class="tabs" id="view"><button data-id="year">По годам</button><button data-id="list">По входам</button></div>
+        <select id="filter" hidden aria-label="Фильтр входов"><option value="all">Все входы</option><option value="a">НПР1 &lt; 0</option><option value="b">НПР2 &lt; 0</option></select>
+        <span class="muted" id="yearHint">Год открытия портфеля</span>
+      </div>
+      <div class="scroll"><table id="detail"></table></div>
+      <div id="pager" class="line" hidden><button id="prev">← Назад</button><span id="page"></span><button id="next">Далее →</button></div>
+    </div>
+    <footer id="foot"></footer>
+  </div>
+</section>
+</main>
+<dialog id="modal">
+  <div class="line"><h2 id="modalTitle"></h2><button class="close" aria-label="Закрыть">×</button></div>
+  <div id="modalBody"></div>
+</dialog>
+</body></html>

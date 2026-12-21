@@ -1,0 +1,11 @@
+# Windows smoke test and debugging prompt
+
+Use this prompt with a local Codex session in a checkout of this repository if native testing or troubleshooting is needed.
+
+> Work in the Vitac86/MOEX_RISKS checkout on Windows x64. Read AGENTS.md, README.md and docs/METHOD.md. Check git status and preserve my changes. Build with build.cmd and run build/MOEX_Risks.exe. Verify the actual WebView2 bindings, first launch and the existing-cache path. If startup fails, build a console diagnostic binary with go build -buildvcs=false -tags desktop,production -o build/debug.exe . and capture the minimal relevant error. Use a disposable user-data directory for tests and leave my original cache intact.
+>
+> Check live anonymous MOEX ISS data for USDRUBF, EURRUBF and CNYRUBF using the existing HTTPS client. Validate all history pages, timestamps, SETTLEPRICE and SWAPRATE. A delayed HTTP 200 marked denied is usable if the requested data is present. Keep certificate and hostname verification on. If TLS fails, inspect the verified chain requirements and fix client-scoped trust only. Do not change Windows trust, collect secrets or use unofficial data.
+>
+> Test an offline restart, a failed refresh, the historical rates loader for a short period after 2025-04-01 and cancellation/resume. A missing rate must exclude a scenario. Check a multi-leg long/short portfolio with fixed RUB capital, insufficient entry cash, the horizon control, common sample, both event filters and the per-entry journal. Compare a few entries by hand. Ensure funding starts after entry and the two thresholds are tested strictly. Never publish market data or local paths.
+>
+> Reproduce any failure with a minimal synthetic regression test, fix the root cause, run tests and rebuild. Summarise what was actually verified in Russian, give the path to the executable and state any unresolved limitation. Leave changes locally for review unless I ask you to push.

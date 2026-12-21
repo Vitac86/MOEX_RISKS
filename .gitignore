@@ -6,6 +6,10 @@
 *.zip
 *.csv
 *.jsonl
+*.history.json
+*.sqlite-journal
+*.pem.local
+portfolio*.json
 *.log
 MOEX_test_*/
 REPORT.txt
