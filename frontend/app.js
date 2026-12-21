@@ -271,37 +271,80 @@ function table(node,headers,rows){
   }
   node.replaceChildren(head,body);
 }
+const columns={
+  list:[['Date','Вход'],['End','Конец срока'],['Capital','Капитал, ₽'],['Hit1','Первый НПР1 < 0'],['Hit2','Первый НПР2 < 0'],['Min2','Мин. НПР2, ₽']],
+  year:[['Year','Год входа'],['n','Входы'],['a','НПР1 < 0'],['Share1','Доля НПР1'],['b','НПР2 < 0'],['Share2','Доля НПР2']]
+};
+const defaultOrders=()=>({list:{key:'Date',dir:-1},year:{key:'Year',dir:1}});
+let orders=defaultOrders();
+
+// Sort original amounts, dates and ratios. Missing crossings stay at the end.
+function sortRows(rows,{key,dir}){
+  return rows.slice().sort((a,b)=>{
+    const x=a[key],y=b[key];
+    const missingX=x==null||x==='',missingY=y==null||y==='';
+    if(missingX||missingY)return Number(missingX)-Number(missingY);
+    return x===y?0:(x<y?-dir:dir);
+  });
+}
+function sortHeaders(dst){
+  const current=orders[view];
+  columns[view].forEach(([key,name],i)=>{
+    const th=dst.tHead.rows[0].cells[i],active=key===current.key;
+    th.scope='col';
+    if(active)th.setAttribute('aria-sort',current.dir===1?'ascending':'descending');
+    const btn=el('button',name,'sort'),dir=active?-current.dir:1;
+    const arrow=el('span',active?(current.dir===1?'↑':'↓'):'↕');
+    arrow.setAttribute('aria-hidden','true');
+    btn.append(arrow);
+    btn.dataset.key=key;
+    btn.title=(key==='End'?'Последняя сессия наблюдения. ':'')+'Сортировать '+(dir===1?'по возрастанию':'по убыванию');
+    btn.onclick=()=>{
+      orders[view]={key,dir};
+      page=0;
+      renderTable();
+      dst.tHead.rows[0].cells[i].querySelector('button').focus({preventScroll:true});
+    };
+    th.replaceChildren(btn);
+  });
+}
 function renderTable(){
   if(!result)return;
   const list=result.Entries, dst=$('detail');
-  $('filter').hidden=view!=='list';$('yearHint').hidden=view!=='year';$('pager').hidden=true;
+  const headers=columns[view].map(([,name])=>name);
+  $('filter').hidden=view!=='list';$('pager').hidden=true;
+  $('tableHorizon').textContent='Срок наблюдения · '+fmt(configUsed.Horizon)+' торг. дн.';
   if(view==='year'){
     const years=new Map();
     for(const row of list){
       const y=row.Date.slice(0,4);
-      if(!years.has(y))years.set(y,{n:0,a:0,b:0});
+      if(!years.has(y))years.set(y,{Year:y,n:0,a:0,b:0});
       const v=years.get(y);
       v.n++;if(row.Hit1)v.a++;if(row.Hit2)v.b++;
     }
-    table(dst,['Год входа','Входы','НПР1 < 0','Доля НПР1','НПР2 < 0','Доля НПР2'],
-      [...years].map(([y,v])=>[y,fmt(v.n),v.a,pct(v.a,v.n),v.b,pct(v.b,v.n)]));
+    const items=Array.from(years.values(),v=>({...v,Share1:v.a/v.n,Share2:v.b/v.n}));
+    table(dst,headers,sortRows(items,orders.year).map(v=>
+      [v.Year,fmt(v.n),v.a,pct(v.a,v.n),v.b,pct(v.b,v.n)]));
   }else{
     const f=$('filter').value;
     const filters={all:()=>true,a:e=>e.Hit1,b:e=>e.Hit2,only1:e=>e.Hit1&&!e.Hit2,none:e=>!e.Hit1};
-    const items=list.filter(filters[f]).reverse();
+    const items=sortRows(list.filter(filters[f]),orders.list);
     const pages=Math.ceil(items.length/25);
     page=Math.max(0,Math.min(page,pages-1));
-    table(dst,['Вход ↗','Капитал, ₽','Первый НПР1 < 0','Первый НПР2 < 0','Мин. НПР2, ₽'],
-      items.slice(page*25,(page+1)*25).map(e=>{
-        const link=el('button',date(e.Date),'link');
-        link.onclick=()=>journal(e);
-        return [link,money(e.Capital),date(e.Hit1),date(e.Hit2),money(e.Min2)];
-      }));
+    table(dst,headers,items.slice(page*25,(page+1)*25).map(e=>{
+      const link=el('button',date(e.Date),'link');
+      link.onclick=()=>journal(e);
+      return [link,date(e.End),money(e.Capital),date(e.Hit1),date(e.Hit2),money(e.Min2)];
+    }));
     $('pager').hidden=pages<=1;
     $('page').textContent=(page+1)+' / '+pages;
     $('prev').disabled=!page;$('next').disabled=page>=pages-1;
   }
-  if(!dst.tBodies[0].rows.length)dst.insertRow().append(el('td','Нет входов'));
+  sortHeaders(dst);
+  if(!dst.tBodies[0].rows.length){
+    const cell=el('td','Нет входов');cell.colSpan=headers.length;
+    dst.tBodies[0].insertRow().append(cell);
+  }
   dst.parentElement.scrollTop=0;
 }
 function modal(title,...body){
@@ -339,9 +382,9 @@ function help(){
     el('p','Фандинг начисляется со следующей сессии. Дневной результат равен количеству со знаком × 1 000 × (изменение расчётной цены − SWAPRATE). Положительная ставка уменьшает средства лонга. Отсутствие значения исключает затронутые периоды, ноль допустим.'),
     el('p','НПР1 равен средствам минус сумма модельного ГО. Для НПР2 вычитается половина этой суммы. Условие события строго ниже нуля. Нет корректировок за концентрацию, межконтрактных скидок, комиссий, пополнений, заявок и принудительного закрытия. Результат оценочный, особенно для крупных позиций.'),
     el('h3','Выборка'),
-    el('p','Срок N означает N следующих сессий после входа. В знаменателе все входы, для которых достаточно стартовых средств и известны данные на весь срок. В числителе входы с нарушением хотя бы в одну из этих сессий. Одна дата может попасть в оба числителя. Соседние периоды перекрываются.'),
+    el('p','Каждая дата входа задаёт один сценарий. Срок N означает N следующих сессий после входа. «Конец срока» показывает дату последней проверки. Возможные даты выхода отдельно не перебираются. В знаменателе все входы, для которых достаточно стартовых средств и известны данные на весь срок. В числителе входы с нарушением хотя бы в одну из этих сессий. Одна дата может попасть в оба числителя. Соседние периоды перекрываются.'),
     el('p','Календарь построен по объединению дат загруженных серий. Если день отсутствует во всех ответах ISS, пропуск может остаться незамеченным. Единая выборка фиксирует набор входов по максимальному сроку графика.'),
-    el('p','По входам → дата открывает дневной журнал. По горизонтальной оси графика можно выбрать срок щелчком. Частота по истории не прогнозирует вероятность ликвидации.','note'));
+    el('p','В таблице нажмите заголовок, чтобы отсортировать все отобранные строки. Повторное нажатие меняет направление. Нажмите дату входа, чтобы открыть дневной журнал. По горизонтальной оси графика можно выбрать срок щелчком. Частота по истории не прогнозирует вероятность ликвидации.','note'));
 }
 function sources(){
   const tbl=el('table');
@@ -393,7 +436,7 @@ async function boot(){
   $('modal').querySelector('.close').onclick=()=>$('modal').close();
   $('refresh').onclick=()=>busy?api.Cancel():sync('quotes');
   $('loadRates').onclick=()=>sync('rates');
-  $('reset').onclick=()=>{cfg=initial();view='year';$('filter').value='all';controls()};
+  $('reset').onclick=()=>{cfg=initial();orders=defaultOrders();view='year';$('filter').value='all';controls()};
   tabHandler('mode',value=>{cfg.mode=value;controls()});
   tabHandler('max',value=>{cfg.max=+value;cfg.horizon=Math.min(cfg.horizon,cfg.max);controls()});
   tabHandler('view',value=>{view=value;tabs('view',view);page=0;renderTable()});

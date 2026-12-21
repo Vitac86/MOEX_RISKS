@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 	"testing"
+	"time"
 )
 
 func series(prices ...int64) market.Data {
@@ -245,5 +246,33 @@ func TestRoundShare(t *testing.T) {
 				t.Fatal(v, f)
 			}
 		}
+	}
+}
+
+// The day after the selected horizon must not leak into its table or journal.
+func TestOneEntryPerDateAndInclusiveHorizon(t *testing.T) {
+	c := cfg()
+	c.Horizon, c.Max = 54, 55
+	d := market.Data{}
+	start := time.Date(2025, 5, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i <= 55; i++ {
+		price, funding := int64(10000), int64(0)
+		if i >= 2 && i <= 6 {
+			price = 9300
+		}
+		if i == 55 {
+			price = 8000
+		}
+		d.Bars = append(d.Bars, market.Bar{Date: start.AddDate(0, 0, i).Format(time.DateOnly), Code: "USDRUBF", Price: &price, Funding: &funding})
+	}
+	r, err := Run(d, c, d.Bars[0].Date)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Curve[53].Base != 2 || r.Curve[53].First != 2 || r.Curve[53].Second != 1 || r.Curve[54].Base != 1 || r.Curve[54].Second != 1 {
+		t.Fatal(r.Curve[53:])
+	}
+	if len(r.Entries) != 2 || len(r.Path) != 54 || r.Entries[0].End != d.Bars[54].Date || r.Entries[0].Hit1 != d.Bars[2].Date || r.Entries[0].Hit2 != "" || r.Entries[1].Hit2 != d.Bars[55].Date {
+		t.Fatal(r.Entries)
 	}
 }

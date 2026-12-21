@@ -128,3 +128,16 @@ dialog .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 #cashLabel{margin:5px 0 0 2px}
 #plot.empty{height:94px}
 #plot.empty #chart{cursor:default}
+#detail th{padding:0}
+.sort{width:100%;height:auto;min-height:36px;border:0;border-radius:0;padding:10px;justify-content:flex-end;gap:5px;font:inherit;background:transparent}
+th:first-child .sort{justify-content:flex-start}
+.sort span{font-size:13px;width:11px;color:#7486a1}
+.sort:hover,.sort:focus-visible{background:#eaf1ff;outline-offset:-2px}
+th[aria-sort] .sort,th[aria-sort] .sort span{color:var(--blue)}
+#tableHorizon{text-align:right}
+.breakdown>.line:first-child{flex-wrap:wrap}
+@media(max-width:1140px){
+  #detail td,.sort{padding:9px 5px}
+  #detail td{font-size:12px}
+  .sort{font-size:11px;gap:3px}
+}
