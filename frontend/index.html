@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MOEX Risks</title>
   <link href="style.css" rel="stylesheet">
+  <link href="workbench.css" rel="stylesheet">
   <script src="app.js" defer></script>
+  <script src="workbench.js" defer></script>
 </head>
 <body>
 <header>
@@ -13,14 +15,21 @@
     <svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" fill="#2558ed" rx="9"/><path d="M7 25V16L12 12V25ZM15 25V12L20 8V25ZM23 25V7L28 11V25Z" fill="white"/></svg>
     MOEX <span>Risks</span>
   </div>
-  <span class="overline">Срочный рынок</span>
+  <nav id="sections" aria-label="Разделы">
+    <button data-id="overview" class="active">Обзор</button>
+    <button data-id="trades">Сделки</button>
+    <button data-id="capital">Капитал</button>
+    <button data-id="stress">Стресс-тест</button>
+    <button data-id="book">Мой портфель</button>
+  </nav>
   <div class="spacer"></div>
   <button class="quiet" id="help">Методика</button>
   <button id="data"><i class="dot" id="dataDot"></i><span id="asof">Источники</span></button>
   <button class="primary" id="refresh"><svg viewBox="0 0 24 24" width="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 5v6h-6M4 19v-6h6M20 11A8 8 0 0 0 5 8M4 13a8 8 0 0 0 15 3"/></svg><span>Обновить</span></button>
 </header>
 <div id="notice" hidden role="status"></div>
-<main>
+<div id="warning" hidden role="alert"></div>
+<main id="lab">
 <aside>
   <div class="line"><h2>Портфель</h2><button id="reset" class="link">Сбросить</button></div>
   <label for="cash">Начальный капитал</label>
@@ -54,6 +63,7 @@
     </div>
   </div>
   <div id="invalid" role="alert" hidden></div>
+  <div id="extra" hidden></div>
   <div id="result">
     <div class="cards">
       <article><div>Доступные входы</div><strong id="base">—</strong><small id="excluded"></small></article>
@@ -88,6 +98,31 @@
     </div>
     <footer id="foot"></footer>
   </div>
+</section>
+</main>
+<main id="tracking" hidden>
+<aside>
+ <div class="line"><h2>Открытые позиции</h2><button class="link" id="copyBook">Из модели</button></div>
+ <label for="realCash">Внесено на счёт, ₽</label><input id="realCash" type="number" step="0.01" min="0.01">
+ <label for="realLevel">Ставка обеспечения</label><select id="realLevel"></select>
+ <section id="realRows"></section>
+ <button class="add" id="addReal">＋ Добавить позицию</button>
+ <div class="line save"><button id="saveReal" class="primary">Сохранить</button><button id="undoReal" class="link">Отменить правки</button></div>
+ <p class="muted" id="savedStatus"></p>
+ <button class="link" id="clearBook" hidden>Удалить сохранённый портфель</button>
+ <div class="note">Здесь хранятся введённые вручную позиции. Сделки брокеру не отправляются. Дату входа укажите по торговой сессии.</div>
+</aside>
+<section class="content">
+ <div class="line top"><div><h1>Мой портфель</h1><p class="muted" id="markStamp"></p></div>
+ <div class="tabs" id="pricing"><button data-id="fix">По итогам дня</button><button data-id="last">Последняя сделка</button></div></div>
+ <div class="line monitorbar">
+ <button id="tick" class="primary">Загрузить цены ISS</button>
+ <label class="inline"><input id="auto" type="checkbox">Каждые 5 минут</label>
+ <label class="inline"><input id="notify" type="checkbox">Уведомления Windows</label>
+ </div>
+ <div id="bookMessage" role="status" hidden></div>
+ <div id="valuation"></div>
+ <p class="note">LAST может поступать с задержкой. Уведомления работают при запущенном приложении для сохранённого состава и зависят от свежести данных. Проверяйте обеспечение у брокера.</p>
 </section>
 </main>
 <dialog id="modal">

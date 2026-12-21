@@ -169,3 +169,36 @@ func TestRateLimitStopsPendingDates(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type quotedFeed struct{ simulated }
+
+func (s quotedFeed) Quote(_ context.Context, code string) (market.Quote, error) {
+	day := "2025-05-06"
+	if code == "EURRUBF" {
+		day = "2025-05-07"
+	}
+	return market.Quote{Code: code, Date: day, Price: 7000000, Stamp: day + " 12:05:00", TradeTime: "12:04:59"}, nil
+}
+func (s quotedFeed) Rates(ctx context.Context, day string) ([]market.Rate, error) {
+	r, _ := s.simulated.Rates(ctx, day)
+	later := r[0]
+	later.Stamp = day + " 12:05:01"
+	later.PPM = 200000
+	return append(r, later), nil
+}
+func TestLatestUsesOnlyPublishedRates(t *testing.T) {
+	a := App{source: quotedFeed{}}
+	q, err := a.Latest([]string{"USDRUBF"}, "H")
+	if err != nil || len(q) != 1 || q[0].PPM != 150000 {
+		t.Fatal(q, err)
+	}
+	if _, err := a.Latest([]string{"CNYRUBF"}, "H"); err == nil {
+		t.Fatal("missing rate")
+	}
+	if _, err := a.Latest([]string{"USDRUBF", "EURRUBF"}, "FIX"); err == nil {
+		t.Fatal("different dates")
+	}
+	if _, err := a.Latest([]string{"USDRUBF", "USDRUBF"}, "FIX"); err == nil {
+		t.Fatal("duplicated leg")
+	}
+}

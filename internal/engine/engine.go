@@ -32,8 +32,12 @@ type Config struct {
 }
 type Point struct{ Day, Base, First, Second, Missing, Unfunded int }
 type Entry struct {
-	Date, End, Hit1, Hit2 string
-	Capital, Min1, Min2   int64
+	Date, End, Hit1, Hit2                       string
+	Capital, Min1, Min2                         int64
+	Gross, Move, Funding, PnL, ExitNPR2         int64
+	Exit                                        string
+	ExitDay                                     int
+	Return, CarryPct, AnnualCarry, BreakEvenPct float64
 }
 type PathDay struct {
 	Date                                      string
@@ -42,6 +46,8 @@ type PathDay struct {
 }
 type Result struct {
 	Curve                             []Point
+	Stats                             Summary
+	Legs                              []Fill
 	Entries                           []Entry
 	Path                              []PathDay
 	FirstDate, LastDate, LastComplete string
@@ -188,7 +194,7 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 		if c.DepositBP > 0 {
 			money = roundedShare(start.gross, c.DepositBP, 10_000)
 		}
-		entry := Entry{Date: start.date, Capital: money, Min1: 1 << 62, Min2: 1 << 62}
+		entry := Entry{Date: start.date, Gross: start.gross, Capital: money, Min1: 1 << 62, Min2: 1 << 62}
 		var funding int64
 		selected := detail == start.date && n >= c.Horizon
 		// Requiring a complete trajectory even after a hit prevents selection bias.
@@ -204,7 +210,7 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 				}
 				out.MaxEntryMargin = max(out.MaxEntryMargin, start.margin)
 			}
-			if money < start.margin {
+			if money < start.margin || money <= 0 {
 				pt.Unfunded++
 				continue
 			}
@@ -240,7 +246,23 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			if entry.Hit2 != "" {
 				pt.Second++
 			}
+			// Freeze the trade once. The remaining path is only a counterfactual.
+			if entry.Exit == "" && (twice < 0 || h == c.Horizon) {
+				entry.Exit = today.date
+				entry.ExitDay = h
+				entry.Move = move
+				entry.Funding = funding
+				entry.PnL = move - funding
+				entry.ExitNPR2 = n2
+				entry.Return = 100 * float64(entry.PnL) / float64(money)
+				entry.CarryPct = 100 * float64(funding) / float64(money)
+				entry.BreakEvenPct = 100 * float64(funding) / float64(start.gross)
+				entry.AnnualCarry = entry.CarryPct * 365 / float64(calendarDays(start.date, today.date))
+			}
 			if h == c.Horizon {
+				if selected {
+					out.Legs = fills(data, c.Positions, entry)
+				}
 				entry.End = today.date
 				out.Entries = append(out.Entries, entry)
 			}
@@ -249,6 +271,7 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			}
 		}
 	}
+	out.Stats = summarize(out.Entries, c.Horizon)
 	if detail != "" && len(out.Path) != c.Horizon {
 		return Result{}, errors.New("для входа нет полного периода")
 	}

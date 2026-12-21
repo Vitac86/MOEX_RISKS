@@ -106,6 +106,7 @@ function params(){
 }
 function queue(){
   const id=++requestId;
+  invalidateExtra();
   $('cashLabel').hidden=cfg.mode!=='rub'||!Number.isFinite(cfg.rub)||cfg.rub<1000||cfg.rub>statusInfo.MaxCash/100;
   if(!$('cashLabel').hidden)$('cashLabel').textContent=fmt(cfg.rub)+' ₽';
   $('lots').textContent=fmt(cfg.positions.reduce((s,p)=>s+(p.lots||0),0))+' контр.';
@@ -121,7 +122,7 @@ function queue(){
       render();
     }catch(err){
       if(id!==requestId)return;
-      result=null;
+      result=null;$('extra').replaceChildren();
       $('invalid').textContent=explain(err);$('invalid').hidden=false;$('result').hidden=true;
     }
   },110);
@@ -138,7 +139,8 @@ function render(){
   $('asof').textContent=r.LastComplete?'Данные по '+date(r.LastComplete):'Источники данных';
   $('dataDot').classList.toggle('warn',!r.LastComplete||r.LastComplete!==r.LastDate||r.LastComplete<statusInfo?.Until);
   $('range').textContent=(r.Sessions?date(r.FirstDate)+' — '+date(r.LastDate)+'  ·  '+fmt(r.Sessions)+' сесс.':'Нет сессий')+
-    (cfg.level==='FIX'?'  ·  Ручные ставки':'  ·  '+$('level').selectedOptions[0].textContent);
+    (cfg.level==='FIX'?'  ·  Ручные ставки':'  ·  '+$('level').selectedOptions[0].textContent)+
+    (configUsed.Common?'  ·  Единая выборка на '+fmt(configUsed.Max)+' сесс.':'');
   $('base').textContent=fmt(p.Base);
   $('excluded').textContent='Пропуски '+fmt(p.Missing)+' · Мало средств '+fmt(p.Unfunded);
   $('first').textContent=pct(p.First,p.Base);$('second').textContent=pct(p.Second,p.Base);
@@ -177,7 +179,7 @@ function render(){
   const noData=!r.Curve.some(point=>point.Base);
   $('plot').classList.toggle('empty',noData);
   document.querySelector('.axis').hidden=noData;
-  plot();renderTable();
+  plot();renderTable();renderSection();
 }
 
 function plot(){
@@ -272,7 +274,7 @@ function table(node,headers,rows){
   node.replaceChildren(head,body);
 }
 const columns={
-  list:[['Date','Вход'],['End','Конец срока'],['Capital','Капитал, ₽'],['Hit1','Первый НПР1 < 0'],['Hit2','Первый НПР2 < 0'],['Min2','Мин. НПР2, ₽']],
+  list:[['Date','Вход'],['End','Конец срока'],['Capital','Капитал, ₽'],['Hit1','Первый НПР1 < 0'],['Hit2','Первый НПР2 < 0'],['Min2','Мин. за срок, ₽']],
   year:[['Year','Год входа'],['n','Входы'],['a','НПР1 < 0'],['Share1','Доля НПР1'],['b','НПР2 < 0'],['Share2','Доля НПР2']]
 };
 const defaultOrders=()=>({list:{key:'Date',dir:-1},year:{key:'Year',dir:1}});
@@ -357,16 +359,10 @@ async function journal(e){
     const snapshot=configUsed;
     const res=await api.Calculate(snapshot,e.Date);
     const current=res.Entries.find(v=>v.Date===e.Date);
-    if(!current||current.Capital!==e.Capital||current.Min1!==e.Min1||current.Min2!==e.Min2){
+    if(!current||JSON.stringify(current)!==JSON.stringify(e)){
       queue();throw Error('Данные изменились во время обновления. Откройте дату повторно.');
     }
-    const tbl=el('table'), sc=el('div',undefined,'scroll');
-    table(tbl,['День','Дата','Цена Δ, ₽','Фандинг*, ₽','Средства, ₽','ГО, ₽','НПР1, ₽','НПР2, ₽'],
-      res.Path.map(r=>[r.Day,date(r.Date),money(r.Move),money(r.Funding),money(r.Equity),money(r.Margin),money(r.NPR1),money(r.NPR2)]));
-    sc.append(tbl);
-    modal('Вход '+date(e.Date)+' · '+snapshot.Horizon+' сесс.',
-      el('p','Начальный капитал '+money(e.Capital)+' ₽. '+snapshot.Positions.map(p=>p.Code+' × '+p.Lots).join(', ')),
-      sc,el('p','* Изменение стоимости и фандинг накоплены со входа. Положительный фандинг — расход портфеля, отрицательный — поступление.','muted'));
+    tradeJournal(res,current,snapshot);
   }catch(err){modal('Журнал недоступен',el('p',explain(err)))}
 }
 function help(){
@@ -375,12 +371,19 @@ function help(){
     el('p','Каждая точка отвечает на вопрос, у какой доли входов за первые N торговых дней хотя бы раз не хватало средств. Синяя линия показывает нехватку полного модельного ГО, оранжевая — половины ГО. Нарушение на третий день учитывается и на сроке 15 дней, даже если на четвёртый день средства восстановились.'),
     el('p','Повторные нарушения не увеличивают счётчик. Все случаи НПР2 < 0 уже включены в НПР1 < 0. Под графиком входы разделены на три непересекающиеся группы. Щелчок по группе открывает даты.'),
     el('p','По умолчанию у каждой точки своя база. Из-за смены дат доля может снизиться. В режиме «Единая выборка» данные должны быть полными до конца графика. Тогда набор входов неизменен и обе кривые могут только расти или оставаться на месте. Режим также меняет карточки и таблицу.'),
+    el('h3','Результат сделки'),
+    el('p','Полный условный выход по расчётной цене первой сессии с НПР2 < 0 или по цене конца срока. Включён фандинг за день выхода. В журнале можно отдельно посмотреть, что было бы без выхода. Минимум НПР2 в обзоре охватывает весь срок.'),
+    el('p','В результате сделки положительный вклад фандинга означает поступление. Расход в разделе «Фандинг» имеет противоположный знак. Годовая оценка линейная, отнесена к капиталу на входе. Комиссии и проскальзывание не моделируются.'),
+    el('h3','Подбор капитала'),
+    el('p','Для заданного риска используется один набор всех полных периодов. Капитал в рублях должен покрыть вход на каждую дату. Для каждого входа вычисляется минимальная сумма, достаточная, чтобы ни разу не уйти ниже половины ГО. Объём подбирается для целого числа наборов контрактов в исходной пропорции.'),
+    el('h3','Открытые позиции и стресс-тест'),
+    el('p','История учитывает начисления после входа по последний опубликованный день в базе. LAST — отдельная оценка по последним сделкам. Ставка ISS берётся за дату оценки по состоянию на время снимка ISS. Критическая цена меняет один инструмент при неизменных ставках, накопленном фандинге и остальных ценах. В стресс-тесте задаётся одновременный сдвиг цен и ставок и дополнительный фандинг на основе последнего дня.'),
     el('h3','Условия входа'),
     el('p','В выбранный день сразу открываются все позиции по расчётным ценам. Один контракт соответствует 1 000 единиц валюты. Капитал задаётся в рублях либо как процент от суммы абсолютных номиналов. В последнем случае он меняется с датой входа.'),
     el('h3','Маржа и фандинг'),
     el('p','Маржа позиции равна абсолютному количеству контрактов × 1 000 × текущая расчётная цена × ставка. Используется ваша постоянная ставка или MR1 выбранной категории на конкретный день. Для ISS берётся последняя доступная запись с отметкой времени не позднее 23:59:59 этой торговой даты. Даты до 01.04.2025 исключаются в режиме категорий.'),
     el('p','Фандинг начисляется со следующей сессии. Дневной результат равен количеству со знаком × 1 000 × (изменение расчётной цены − SWAPRATE). Положительная ставка уменьшает средства лонга. Отсутствие значения исключает затронутые периоды, ноль допустим.'),
-    el('p','НПР1 равен средствам минус сумма модельного ГО. Для НПР2 вычитается половина этой суммы. Условие события строго ниже нуля. Нет корректировок за концентрацию, межконтрактных скидок, комиссий, пополнений, заявок и принудительного закрытия. Результат оценочный, особенно для крупных позиций.'),
+    el('p','НПР1 равен средствам минус сумма модельного ГО. Для НПР2 вычитается половина этой суммы. Условие события строго ниже нуля. Нет корректировок за концентрацию, межконтрактных скидок, комиссий, пополнений, заявок и фактического исполнения брокером. Результат оценочный, особенно для крупных позиций.'),
     el('h3','Выборка'),
     el('p','Каждая дата входа задаёт один сценарий. Срок N означает N следующих сессий после входа. «Конец срока» показывает дату последней проверки. Возможные даты выхода отдельно не перебираются. В знаменателе все входы, для которых достаточно стартовых средств и известны данные на весь срок. В числителе входы с нарушением хотя бы в одну из этих сессий. Одна дата может попасть в оба числителя. Соседние периоды перекрываются.'),
     el('p','Календарь построен по объединению дат загруженных серий. Если день отсутствует во всех ответах ISS, пропуск может остаться незамеченным. Единая выборка фиксирует набор входов по максимальному сроку графика.'),
@@ -414,9 +417,11 @@ async function sync(kind){
     try{const msg=await api.Progress();if(busy&&msg)notice(msg,'progress')}catch{}
   },500);
   try{
-    const msg=await api.Sync(kind,from,to);
-    if((kind==='quotes'||kind==='reload')&&cfg.level!=='FIX'&&statusInfo.Rates){
-      await api.Sync('recent',from,to);
+    const msg=kind==='bookRates'
+      ?await api.Sync('rates',statusInfo.Quotes.map(q=>q.Last).sort().at(-1)||statusInfo.Until,'')
+      :await api.Sync(kind,from,to);
+    if((kind==='quotes'||kind==='reload')&&(needsRates()||cfg.level!=='FIX'&&statusInfo.Rates)){
+      await api.Sync('recent',needsRates()?'':from,needsRates()?'':to);
     }
     notice(msg,'ok');
     setTimeout(()=>{if($('notice').className==='ok'&&!busy)notice('')},4000);
@@ -425,7 +430,7 @@ async function sync(kind){
   }finally{
     clearInterval(progressTimer);busy=false;$('loadRates').disabled=false;
     $('refresh').classList.remove('busy');$('refresh').querySelector('span').textContent='Обновить';
-    try{statusInfo=await api.Status();queue()}catch(err){notice(explain(err))}
+    try{statusInfo=await api.Status();queue();refreshBookAfterSync()}catch(err){notice(explain(err))}
   }
 }
 async function boot(){
@@ -435,6 +440,7 @@ async function boot(){
   $('help').onclick=help;$('data').onclick=sources;
   $('modal').querySelector('.close').onclick=()=>$('modal').close();
   $('refresh').onclick=()=>busy?api.Cancel():sync('quotes');
+  initTools();
   $('loadRates').onclick=()=>sync('rates');
   $('reset').onclick=()=>{cfg=initial();orders=defaultOrders();view='year';$('filter').value='all';controls()};
   tabHandler('mode',value=>{cfg.mode=value;controls()});

@@ -28,6 +28,7 @@ type App struct {
 	stop      context.CancelFunc
 	progress  string
 	initError string
+	alert     func(int) error
 }
 
 type Coverage struct {
@@ -258,4 +259,79 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 		return "", fmt.Errorf("%w. Сохранено сессий — %d из %d", cause, saved, len(dates))
 	}
 	return fmt.Sprintf("Загружено дат ставок — %d", saved), nil
+}
+
+func (a *App) Size(c engine.Config, targetBP int, budget int64) (engine.Sizing, error) {
+	d, err := a.db.Read()
+	if err != nil {
+		return engine.Sizing{}, err
+	}
+	return engine.Plan(d, c, targetBP, budget)
+}
+
+func (a *App) Value(book engine.Book, quotes []market.Quote, shocks []engine.Shock) (engine.Assessment, error) {
+	d, err := a.db.Read()
+	if err != nil {
+		return engine.Assessment{}, err
+	}
+	return engine.Assess(d, book, quotes, shocks)
+}
+
+type quoteFeed interface {
+	Quote(context.Context, string) (market.Quote, error)
+}
+
+// Only security codes are sent to ISS. Live rates are isolated from the
+// historical database. Never combine legs across trading dates.
+func (a *App) Latest(codes []string, level string) ([]market.Quote, error) {
+	source, ok := a.source.(quoteFeed)
+	if !ok {
+		return nil, errors.New("нет подключения ISS")
+	}
+	if len(codes) == 0 || len(codes) > len(market.Codes) {
+		return nil, errors.New("проверьте инструменты")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	var out []market.Quote
+	var rr []market.Rate
+	seen := map[string]bool{}
+	for i, code := range codes {
+		if market.Assets[code] == "" || seen[code] {
+			return nil, errors.New("неизвестный или повторный код")
+		}
+		seen[code] = true
+		q, err := source.Quote(ctx, code)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 && out[0].Date != q.Date {
+			return nil, errors.New("торговые даты последних сделок различаются")
+		}
+		if level != "FIX" {
+			if i == 0 {
+				rr, err = a.source.Rates(ctx, q.Date)
+				if err != nil {
+					return nil, err
+				}
+			}
+			q.PPM = engine.RateAt(rr, code, level, q.Date, q.Stamp)
+			if q.PPM == 0 {
+				return nil, fmt.Errorf("нет MR1 для %s за %s", code, q.Date)
+			}
+		}
+		out = append(out, q)
+	}
+	return out, nil
+}
+
+// Alert never sends account details or free-form messages to the OS.
+func (a *App) Alert(level int) error {
+	a.mu.Lock()
+	alert := a.alert
+	a.mu.Unlock()
+	if level < 1 || level > 2 || alert == nil {
+		return errors.New("системные уведомления недоступны")
+	}
+	return alert(level)
 }

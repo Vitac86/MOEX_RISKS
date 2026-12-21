@@ -28,3 +28,9 @@ type Data struct {
 	Bars  []Bar
 	Rates []Rate
 }
+
+// Quote is indicative only. Never write intraday observations into daily bars.
+type Quote struct {
+	Code, Date, TradeTime, Stamp string
+	Price, PPM                   int64
+}

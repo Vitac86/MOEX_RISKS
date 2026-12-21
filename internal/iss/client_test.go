@@ -114,3 +114,19 @@ func TestRateThrottleAndRetries(t *testing.T) {
 		}
 	})
 }
+
+func TestIndicativeQuote(t *testing.T) {
+	raw := `{"marketdata":{"columns":["SECID","BOARDID","TRADEDATE","TIME","SYSTIME","LAST"],"data":[["USDRUBF","RFUD","2025-04-04","12:30:00","2025-04-04 12:31:00",82.123]]}}`
+	c := fake(func(*http.Request) string { return raw })
+	q, err := c.Quote(t.Context(), "USDRUBF")
+	if err != nil || q.Price != 8212300 || q.TradeTime != "12:30:00" {
+		t.Fatal(q, err)
+	}
+	if _, err = c.Quote(t.Context(), "CNYRUBF"); err == nil {
+		t.Fatal("mismatched quote")
+	}
+	raw = strings.Replace(raw, "82.123", "null", 1)
+	if _, err = c.Quote(t.Context(), "USDRUBF"); err == nil {
+		t.Fatal("null LAST accepted")
+	}
+}

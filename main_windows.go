@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 )
 
@@ -40,7 +42,18 @@ func run() error {
 		Title: "MOEX Risks · Риск портфеля", Width: 1400, Height: 930, MinWidth: 960, MinHeight: 690,
 		AssetServer: &assetserver.Options{Assets: assets},
 		Bind:        []interface{}{app},
-		OnShutdown:  func(context.Context) { app.Cancel() },
+		OnStartup: func(ctx context.Context) {
+			initAlerts := sync.OnceValue(func() error { return runtime.InitializeNotifications(ctx) })
+			app.mu.Lock()
+			defer app.mu.Unlock()
+			app.alert = func(level int) error {
+				if err := initAlerts(); err != nil {
+					return err
+				}
+				return runtime.SendNotification(ctx, runtime.NotificationOptions{ID: "moex-risk", Title: "MOEX Risks", Body: fmt.Sprintf("Расчётный НПР%d ниже нуля. Проверьте дату данных и состояние счёта.", level)})
+			}
+		},
+		OnShutdown: func(ctx context.Context) { app.Cancel(); runtime.CleanupNotifications(ctx) },
 	})
 }
 func main() {

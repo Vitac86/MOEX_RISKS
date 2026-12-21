@@ -138,7 +138,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MOEXRisks/0.2")
+		req.Header.Set("User-Agent", "MOEXRisks/0.3")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err
@@ -287,4 +287,38 @@ func (c *Client) Rates(ctx context.Context, date string) ([]market.Rate, error) 
 		return nil, fmt.Errorf("нет валютных ставок за %s", date)
 	}
 	return out, nil
+}
+
+// Quote reads the last actual trade and its timestamp. Never infer it from
+// the previous settlement or system clock.
+func (c *Client) Quote(ctx context.Context, code string) (market.Quote, error) {
+	var q market.Quote
+	if market.Assets[code] == "" {
+		return q, fmt.Errorf("неизвестный фьючерс")
+	}
+	obj, err := c.get(ctx, "engines/futures/markets/forts/securities/"+code+".json", url.Values{"iss.meta": {"off"}})
+	if err != nil {
+		return q, err
+	}
+	rr, err := obj["marketdata"].rows()
+	if err != nil {
+		return q, err
+	}
+	for _, r := range rr {
+		if r.str("BOARDID") != "RFUD" || r.str("SECID") != code {
+			continue
+		}
+		last, e := r.scaled("LAST", 100000)
+		date, stamp, trade := r.str("TRADEDATE"), r.str("SYSTIME"), r.str("TIME")
+		_, se := time.Parse(time.DateTime, stamp)
+		_, te := time.Parse(time.TimeOnly, trade)
+		if q.Code != "" || e != nil || last == nil || *last <= 0 || *last > 100000000 || !market.Date(date) || se != nil || te != nil {
+			return market.Quote{}, fmt.Errorf("%s · нет однозначной цены LAST с отметкой времени", code)
+		}
+		q = market.Quote{Code: code, Date: date, Stamp: stamp, TradeTime: trade, Price: *last}
+	}
+	if q.Code == "" {
+		return q, fmt.Errorf("нет котировки RFUD для %s", code)
+	}
+	return q, nil
 }
