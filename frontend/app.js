@@ -394,7 +394,7 @@ function sources(){
   const tbl=el('table');
   table(tbl,['Контракт','Начало','Последняя дата','Сессии','Неполные строки'],
     statusInfo.Quotes.map(q=>[q.Code,date(q.First),date(q.Last),q.Count,q.Gaps]));
-  modal('Источники и обновление',sourceStatus(),el('h3','Дневные данные валютной модели'),tbl,
+  modal('Источники и обновление · 0.4.1',sourceStatus(),el('h3','Дневные данные валютной модели'),tbl,
    hint('Ставки ISS · '+fmt(statusInfo.Rates)+' дат в базе. При выборе категории недостающие ставки запрашиваются автоматически. История загружается по вчерашнее число по Москве. Финансовая информация хранится локально.'));
 }
 function notice(text,kind=''){
@@ -429,7 +429,7 @@ async function sync(kind){
  }catch(e){notice('Дневные данные · '+explain(e)+'. Повторим автоматически.')}
  finally{
   clearInterval(progressTimer);busy=false;
-  try{statusInfo=await api.Status();queue();refreshBookAfterSync();if(kind==='quotes')await revalue()}catch(e){notice(explain(e))}
+  try{statusInfo=await api.Status();refreshSources();queue();refreshBookAfterSync();if(kind==='quotes')await revalue()}catch(e){notice(explain(e))}
   if(queuedRates){queuedRates=false;scheduleRates()}
  }
 }

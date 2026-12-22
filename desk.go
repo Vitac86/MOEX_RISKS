@@ -86,12 +86,14 @@ func (a *App) PollMarket() (market.Snapshot, error) {
 	if err != nil {
 		return empty, err
 	}
-	if data.Day < previous.Day || data.Day == previous.Day && latestStamp(data) < latestStamp(previous) || len(data.Items) == 0 {
+	if data.Archive || !market.Date(data.Day) || data.Day < previous.Day || data.Day == previous.Day && latestStamp(data) < latestStamp(previous) || len(data.Items) == 0 {
 		return empty, errors.New("ISS вернула более ранний или пустой снимок")
 	}
-	// A truncated response should never silently replace the whole RFUD board.
-	if len(previous.Items) > 50 && len(data.Items)*2 < len(previous.Items) {
-		return empty, fmt.Errorf("список RFUD сократился с %d до %d. Сохранён предыдущий снимок", len(previous.Items), len(data.Items))
+	// End-of-day history can include spreads, clearing codes and expired
+	// contracts. Only two current snapshots of one session are comparable.
+	sameSession := !previous.Archive && previous.Day == data.Day
+	if sameSession && len(previous.Items) > 50 && len(data.Items)*2 < len(previous.Items) {
+		return empty, fmt.Errorf("в течение одной торговой даты ISS вернула только %d из прежних %d кодов RFUD. Сохранён предыдущий снимок", len(data.Items), len(previous.Items))
 	}
 	if err = a.db.Put("rfud", data); err != nil {
 		return empty, err

@@ -17,4 +17,6 @@ Use this prompt with a local Codex session in a checkout of this repository if n
 >
 > For 0.4.0, use a separate profile. Verify the one-time transfer from the previous currency book into an empty ledger, offline startup, RFUD refresh, reconnect, daily history and search, favorite persistence, an expired code, a missing tick value, partial closes, same-day reversal and revision conflicts between two instances. Compare the displayed market timestamp, last price and margin to the original anonymous ISS response. Confirm there are no manual data download steps.
 >
+> For 0.4.1, start with a disposable copy of a 0.4.0 database containing the RFUD historical seed. Keep the sources dialog open during the first successful market poll. Check that the view changes from historical to current even if fewer than half as many codes arrive. Verify coverage, time of the next poll and missing fields against ISS. Confirm the new snapshot and journal survive an offline restart.
+>
 > Reproduce any failure with a minimal synthetic regression test, fix the root cause, run tests and rebuild. Summarise what was actually verified in Russian, give the path to the executable and state any unresolved limitation. Leave changes locally for review unless I ask you to push.

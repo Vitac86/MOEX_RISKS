@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
@@ -80,6 +79,48 @@ func toListing(segment string, s, m row) market.Instrument {
 	}
 	return l
 }
+
+// Some ISS methods return a complete table with no cursor. If a cursor is
+// present, each table owns its own offset, total and pagination order.
+func (c *Client) fullScreenTable(ctx context.Context, path, block string, q url.Values, firstPage map[string]table) ([]row, error) {
+	obj := firstPage
+	total := -1
+	var all []row
+	for page := 0; page < 200; page++ {
+		rows, err := obj[block].rows()
+		if err != nil || len(rows) == 0 {
+			return nil, fmt.Errorf("ISS не вернула данные %s", block)
+		}
+		cursor, ok := obj[block+".cursor"]
+		if !ok {
+			if page == 0 {
+				return rows, nil
+			}
+			return nil, fmt.Errorf("прервана выгрузка %s", block)
+		}
+		info, e := cursor.rows()
+		if e != nil || len(info) != 1 {
+			return nil, fmt.Errorf("повреждён курсор %s", block)
+		}
+		ix, e := strconv.Atoi(string(info[0]["INDEX"]))
+		size, f := strconv.Atoi(string(info[0]["TOTAL"]))
+		if e != nil || f != nil || ix != len(all) || size < ix+len(rows) || total >= 0 && size != total {
+			return nil, fmt.Errorf("неполная страница %s", block)
+		}
+		total = size
+		all = append(all, rows...)
+		if len(all) == total {
+			return all, nil
+		}
+		next := url.Values{"iss.meta": {"off"}, "iss.only": {block + "," + block + ".cursor"}, block + ".columns": {q.Get(block + ".columns")}, "start": {strconv.Itoa(len(all))}}
+		obj, err = c.get(ctx, path, next)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("превышено число страниц %s", block)
+}
+
 func (c *Client) Screen(ctx context.Context, segment string) (market.Snapshot, error) {
 	var z market.Snapshot
 	route, ok := routes[segment]
@@ -89,76 +130,51 @@ func (c *Client) Screen(ctx context.Context, segment string) (market.Snapshot, e
 	q := url.Values{"iss.meta": {"off"}, "iss.only": {"securities,marketdata,securities.cursor,marketdata.cursor"},
 		"securities.columns": {"SECID,BOARDID,SHORTNAME,SECNAME,ASSETCODE,SECTYPE,LASTTRADEDATE,MINSTEP,STEPPRICE,LOTVOLUME,INITIALMARGIN,IMTIME,PREVPRICE"},
 		"marketdata.columns": {"SECID,BOARDID,TRADEDATE,SYSTIME,TIME,UPDATETIME,LAST,SETTLEPRICE,SETTLETOPREVSETTLEPRC,VOLTODAY,OPENPOSITION,SWAPRATE"}}
-	seen := map[string]bool{}
-	listings := []market.Instrument{}
-	day := ""
-	total := -1
-	for page := 0; page < 200; page++ {
-		q.Set("start", strconv.Itoa(len(listings)))
-		obj, err := c.get(ctx, "engines/"+route+"/securities.json", q)
-		if err != nil {
-			return z, err
-		}
-		sec, err := obj["securities"].rows()
-		if err != nil || len(sec) == 0 {
-			return z, errors.New("ISS не вернула список инструментов")
-		}
-		ticks, err := obj["marketdata"].rows()
-		if err != nil || len(ticks) == 0 {
-			return z, errors.New("ISS не вернула рыночные данные")
-		}
-		md := map[string]row{}
-		for _, t := range ticks {
-			k := t.str("BOARDID") + "/" + t.str("SECID")
-			if md[k] != nil {
-				return z, errors.New("повторная строка marketdata")
-			}
-			md[k] = t
-		}
-		if cur, exists := obj["securities.cursor"]; exists {
-			rows, err := cur.rows()
-			if err != nil || len(rows) != 1 {
-				return z, errors.New("повреждён курсор инструментов")
-			}
-			ix, e := strconv.Atoi(string(rows[0]["INDEX"]))
-			n, f := strconv.Atoi(string(rows[0]["TOTAL"]))
-			if e != nil || f != nil || ix != len(listings) || n < ix+len(sec) || total >= 0 && n != total {
-				return z, errors.New("неполная страница инструментов")
-			}
-			total = n
-		} else if total >= 0 {
-			return z, errors.New("прерван список инструментов")
-		}
-		for _, s := range sec {
-			code, board := s.str("SECID"), s.str("BOARDID")
-			if code == "" || board == "" || strings.Contains(board, "/") {
-				return z, errors.New("нет кода или режима торгов ISS")
-			}
-			item := toListing(segment, s, md[board+"/"+code])
-			if seen[item.Key] {
-				return z, errors.New("повтор инструмента и режима торгов ISS")
-			}
-			seen[item.Key] = true
-
-			listings = append(listings, item)
-		}
-		if total < 0 || total == len(listings) {
-			rfud := listings[:0]
-			day = ""
-			for _, l := range listings {
-				if l.Board == "RFUD" {
-					rfud = append(rfud, l)
-					day = max(day, l.Date)
-				}
-			}
-			listings = rfud
-			if day == "" {
-				return z, errors.New("нет дат рыночных данных")
-			}
-			return market.Snapshot{Segment: segment, Day: day, Received: time.Now().UTC().Format(time.RFC3339), Items: listings}, nil
-		}
+	path := "engines/" + route + "/securities.json"
+	q.Set("start", "0")
+	firstPage, err := c.get(ctx, path, q)
+	if err != nil {
+		return z, err
 	}
-	return z, errors.New("неполный справочник ISS")
+	sec, err := c.fullScreenTable(ctx, path, "securities", q, firstPage)
+	if err != nil {
+		return z, err
+	}
+	ticks, err := c.fullScreenTable(ctx, path, "marketdata", q, firstPage)
+	if err != nil {
+		return z, err
+	}
+	md := map[string]row{}
+	for _, t := range ticks {
+		if t.str("BOARDID") != "RFUD" {
+			continue
+		}
+		code := t.str("SECID")
+		if code == "" || md[code] != nil {
+			return z, errors.New("нет кода или повтор кода RFUD в marketdata")
+		}
+		md[code] = t
+	}
+	seen := map[string]bool{}
+	listings := make([]market.Instrument, 0, len(sec))
+	day := ""
+	for _, s := range sec {
+		if s.str("BOARDID") != "RFUD" {
+			continue
+		}
+		code := s.str("SECID")
+		if code == "" || seen[code] {
+			return z, errors.New("нет кода или повтор кода RFUD в securities")
+		}
+		seen[code] = true
+		l := toListing(segment, s, md[code])
+		day = max(day, l.Date)
+		listings = append(listings, l)
+	}
+	if len(listings) == 0 || day == "" {
+		return z, errors.New("нет инструментов RFUD с датой торгов")
+	}
+	return market.Snapshot{Segment: segment, Day: day, Received: time.Now().UTC().Format(time.RFC3339), Items: listings}, nil
 }
 
 // The optional offline seed contains only unmodified rows of the ISS history block.

@@ -138,7 +138,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MOEXRisks/0.4")
+		req.Header.Set("User-Agent", "MOEXRisks/0.4.1")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err

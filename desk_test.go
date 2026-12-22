@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
@@ -88,5 +89,75 @@ func TestRejectIntradayRegression(t *testing.T) {
 	a.source = m
 	if _, e = a.PollMarket(); e == nil {
 		t.Fatal("older update replaced snapshot")
+	}
+}
+
+func sampleBoard(n int, day string, archive bool) market.Snapshot {
+	s := market.Snapshot{Day: day, Segment: "forts", Archive: archive}
+	for i := 0; i < n; i++ {
+		code := fmt.Sprintf("T%04d", i)
+		v := float64(10 + i)
+		item := market.Instrument{Code: code, Board: "RFUD", Key: "forts/RFUD/" + code, Date: day, Price: &v}
+		if !archive {
+			item.Tick = &v
+			item.Step = &v
+			item.Margin = &v
+			item.Stamp = day + " 10:00:00"
+		}
+		s.Items = append(s.Items, item)
+	}
+	return s
+}
+
+func TestMarketReplacesLargerHistoricalArchive(t *testing.T) {
+	dir := t.TempDir()
+	a, e := openApp(dir, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	old := sampleBoard(1085, "2025-03-03", true)
+	if e = a.db.Put("rfud", old); e != nil {
+		t.Fatal(e)
+	}
+	if e = a.restoreDesk(""); e != nil {
+		t.Fatal(e)
+	}
+	// Preserve a held instrument, and keep an absent series in favourites.
+	r := market.Register{Operations: []market.Operation{{Key: old.Items[0].Key, Day: old.Day, Lots: 2, Price: 8}}, Stars: []string{old.Items[900].Key}, Cash: 1000}
+	if _, e = a.SaveRegister(r); e != nil {
+		t.Fatal(e)
+	}
+	m := deskMock{data: sampleBoard(521, "2025-03-04", false)}
+	a.source = m
+	fresh, e := a.PollMarket()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if fresh.Archive || len(fresh.Items) != 521 || fresh.Items[0].Margin == nil {
+		t.Fatal("did not accept current session")
+	}
+	m.data = sampleBoard(10, fresh.Day, false)
+	a.source = m
+	if _, e = a.PollMarket(); e == nil {
+		t.Fatal("unexpected collapse of comparable data accepted")
+	}
+	if e = a.db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	a, e = openApp(dir, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer a.db.Close()
+	if s := a.Catalogue(); s.Archive || s.Day != fresh.Day || len(s.Items) != 521 {
+		t.Fatal("lost verified session on restart")
+	}
+	reg, e := a.Register()
+	if e != nil || len(reg.Stars) != 1 || reg.Stars[0] != r.Stars[0] || reg.Cash != 1000 {
+		t.Fatal(reg, e)
+	}
+	v, e := a.Holdings()
+	if e != nil || v.OpenCount != 1 || *v.Move != 4 || *v.Margin != 20 {
+		t.Fatal(v, e)
 	}
 }

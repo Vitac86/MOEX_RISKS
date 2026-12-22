@@ -57,3 +57,28 @@ func TestSeriesPaginates(t *testing.T) {
 		t.Fatal("unsafe security code")
 	}
 }
+
+func TestRejectTruncatedMarketdataCursor(t *testing.T) {
+	raw := strings.Replace(synthetic, `"marketdata":`, `"marketdata.cursor":{"columns":["INDEX","TOTAL"],"data":[[0,3]]},"marketdata":`, 1)
+	c := fake(func(*http.Request) string { return raw })
+	if _, err := c.Screen(t.Context(), "forts"); err == nil {
+		t.Fatal("marketdata cursor announced three rows, received only two")
+	}
+}
+func TestJoinAcrossRFUDPages(t *testing.T) {
+	c := fake(func(r *http.Request) string {
+		i := r.URL.Query().Get("start")
+		if i != "0" && i != "1" {
+			t.Fatal(i)
+		}
+		code, tick := "A", "B"
+		if i == "1" {
+			code, tick = tick, code
+		}
+		return fmt.Sprintf(`{"securities":{"columns":["SECID","BOARDID","MINSTEP","STEPPRICE","INITIALMARGIN"],"data":[["%s","RFUD",1,2,null]]},"securities.cursor":{"columns":["INDEX","TOTAL"],"data":[[%s,2]]},"marketdata":{"columns":["BOARDID","SECID","TRADEDATE","LAST"],"data":[["RFUD","%s","2025-03-10",100]]},"marketdata.cursor":{"columns":["INDEX","TOTAL"],"data":[[%s,2]]}}`, code, i, tick, i)
+	})
+	s, err := c.Screen(t.Context(), "forts")
+	if err != nil || len(s.Items) != 2 || s.Items[0].Price == nil || s.Items[1].Price == nil || s.Items[1].Margin != nil {
+		t.Fatal(err)
+	}
+}

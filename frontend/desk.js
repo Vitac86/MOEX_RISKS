@@ -11,7 +11,7 @@ const exp=l=>!l.Expiry?'—':l.Expiry>='2099-01-01'?'Вечный':date(l.Expiry
 const typeOf=l=>l.Expiry>='2099-01-01'?'perp':l.Expiry?'term':!l.Asset||l.Code.endsWith('_CLT')?'other':'unknown';
 const toned=(n,text)=>el('span',text,n>0?'plus':n<0?'minus':'');
 let area='market',segment='all',pageIndex=0,sortBy='Volume',ascending=false;
-let snapshot={},marketStamp='',listings=[],byKey=new Map(),selected='',typed='',polling=false,problem='',lastPoll='',failures=0;
+let snapshot={},marketStamp='',listings=[],byKey=new Map(),selected='',typed='',polling=false,problem='',lastPoll='',nextPoll='',failures=0;
 let register={Version:0,Operations:[],Stars:[],Cash:0},inventory={Rows:[]},held=new Set(),logMode='open',lockWrite=false;
 let metric='Price',daysBack=90,trendKey='',trend=null,chartVersion=0,trendDue=0,markSeq=0;
 function selectArea(id){
@@ -21,12 +21,31 @@ function selectArea(id){
  if(id==='ledger')drawLedger();
  if(id==='market'){drawMarket();loadChart()}
 }
+function nextCheck(){
+ return polling?'Проверяем ISS…':nextPoll?stampRu(nextPoll).slice(-8)+' МСК':'при запуске';
+}
 function sourceStatus(){
- const box=el('div');
- box.append(pair('Источник','iss.moex.com · FORTS / RFUD'),pair('Инструментов',fmt(listings.length)),
-  pair('Торговая дата снимка',date(snapshot.Day)),pair('Время данных ISS, МСК',marketStamp||'—'),pair('Последняя проверка, МСК',stampRu(lastPoll)),pair('Успешное получение, МСК',snapshot.Archive?'Архив итогов торгов':stampRu(snapshot.Received)),
-  hint(problem||'Данные ISS доступны без авторизации с возможной задержкой. У каждого инструмента своя дата и время сделки.'));
+ const box=el('div');box.id='marketSource';
+ const label=snapshot.Archive?'Архив итогов торгов':snapshot.Received?'Таблица текущей сессии':'Ожидание данных';
+ box.append(pair('Источник','iss.moex.com · FORTS / RFUD'),pair('Данные на экране',label),
+  pair('Торговая дата',date(snapshot.Day)),pair('Время данных ISS, МСК',marketStamp||'—'),
+  pair('Последнее успешное обновление рынка, МСК',stampRu(snapshot.Received)),
+  pair('Последняя проверка, МСК',stampRu(lastPoll)),pair('Следующая проверка',nextCheck()));
+ if(problem)box.append(hint('Последний запрос · '+problem));
+ if(listings.length){
+  const count=fn=>fmt(listings.filter(fn).length);
+  const counts=el('div',undefined,'market-counts');
+  const cell=(label,v)=>{const a=el('div');a.append(el('small',label),el('b',v));return a};
+  counts.append(cell('Кодов RFUD',fmt(listings.length)),cell('С ценой',count(l=>l.Price!=null)),
+   cell('С размером лота',count(l=>l.Lot>0)),cell('С шагом и стоимостью',count(l=>l.Tick>0&&l.Step>0)),cell('С ГО',count(l=>l.Margin>0)));
+  box.append(counts,hint(snapshot.Archive?
+   'У архивных итогов другой состав кодов. В них нет спецификаций и ГО. Дневная история графиков обновляется отдельно.':
+   'Счётчики относятся к показанному снимку. Цена учитывает последнюю сделку или расчётную цену. Отдельные поля могут отсутствовать у части кодов.'));
+ }
  return box;
+}
+function refreshSources(){
+ if($('modal').open&&$('marketSource'))sources();
 }
 function deskHelp(){
  modal('Как читать рынок и портфель',
@@ -40,11 +59,15 @@ function paintStatus(){
  const behind=!!marketStamp&&Date.now()-Date.parse(marketStamp.replace(' ','T')+'+03:00')>30*60000;
  const stale=!!problem||snapshot.Archive||!listings.length||snapshot.Day<moscowDay()||behind;
  $('linkDot').classList.toggle('warn',stale);
- $('connection').textContent=problem?(listings.length?'ISS · сохранённые данные':'ISS · нет связи'):snapshot.Archive?'ISS · архив':snapshot.Received?'ISS · '+(marketStamp?marketStamp.slice(-8):date(snapshot.Day)):'Подключение к ISS';
+ const state=!listings.length?(problem?'нет данных':'подключение'):snapshot.Archive?'архив':problem?'сохранённый снимок':marketStamp?marketStamp.slice(-8):date(snapshot.Day);
+ $('connection').textContent='ISS · '+state;
  const note=$('syncAlert');
- note.hidden=!stale;
- note.textContent=(problem?problem+' · ':behind?'Биржевой снимок старше 30 минут. ':'')+(snapshot.Day?'Снимок за '+date(snapshot.Day)+'. ':'Пока нет снимка RFUD. ')+(polling?'Проверяем ISS…':problem?'Следующая попытка автоматически.':'Проверяйте торговую дату каждой серии.');
- if(area==='research'&&!problem)note.hidden=true;
+ note.hidden=!stale||area==='research'&&!problem;
+ const data=snapshot.Archive?'Показан архив за '+date(snapshot.Day)+' без спецификаций и ГО.':
+  !listings.length?'Ожидаем таблицу рынка.':'Показан снимок за '+date(snapshot.Day)+(marketStamp?' на '+marketStamp.slice(-8)+' МСК':'')+'.';
+ const event=polling?'Проверяем ISS…':problem?'Следующая попытка в '+nextCheck()+'.':behind?'Время биржевых данных старше 30 минут.':'';
+ note.textContent=[data,problem&&!polling?'Обновление не удалось. '+problem:'',event].filter(Boolean).join(' ');
+ refreshSources();
 }
 function applySnapshot(s){
  snapshot=s;listings=s.Items||[];
@@ -78,8 +101,9 @@ async function poll(){
   if(area==='market')loadChart();
  }catch(e){problem=explain(e);failures++}
  finally{
-  lastPoll=new Date().toISOString();polling=false;paintStatus();
-  setTimeout(poll,Math.min(15,2**Math.min(4,Math.max(0,failures-1)))*REFRESH_MS);
+  const delay=Math.min(15,2**Math.min(4,Math.max(0,failures-1)))*REFRESH_MS;
+  lastPoll=new Date().toISOString();nextPoll=new Date(Date.now()+delay).toISOString();
+  polling=false;paintStatus();setTimeout(poll,delay);
  }
 }
 async function commit(change){
@@ -127,7 +151,7 @@ function markLabel(l){
 }
 function drawMarket(focus=false){
  const rows=matching(),n=Math.ceil(rows.length/PAGE_SIZE);
- $('universe').textContent=fmt(listings.length)+' кодов RFUD · '+(snapshot.Day?date(snapshot.Day):'ожидаем ISS')+' · Автообновление';
+ $('universe').textContent=fmt(listings.length)+' кодов RFUD · '+(snapshot.Day?date(snapshot.Day):'ожидаем ISS')+(snapshot.Archive?' · Архив итогов':problem?' · Сохранённый снимок':' · Автообновление');
  pageIndex=Math.max(0,Math.min(pageIndex,n-1));
  const items=rows.slice(pageIndex*PAGE_SIZE,(pageIndex+1)*PAGE_SIZE);
  if(focus||!rows.some(r=>r.Key===selected))selected=items[0]?.Key||'';
@@ -179,7 +203,8 @@ function instrument(l){
    pair('Базовый актив',l.Asset||'—'),pair('Расчётная цена',quote(l.Settlement)),pair('Последний день торгов',exp(l)),pair('Объём лота',quote(l.Lot)),pair('Шаг цены',quote(l.Step)),pair('Стоимость шага',cashRu(l.Tick)),pair('ГО на контракт',cashRu(l.Margin)),pair('Фандинг · SWAPRATE',quote(l.Funding)),
    pair('Открытые позиции',quote(l.Interest)),pair('Объём за день',quote(l.Volume)));
  if(l.IMTime)box.append(hint('Данные ГО на '+l.IMTime+' МСК'));
- if(snapshot.Archive)box.append(hint('Итоги торгов не содержат спецификацию и ГО. При подключении к ISS эти поля заполнятся автоматически.'));
+ if(snapshot.Archive)box.append(hint('Показан архив. Лот, шаг цены и ГО появятся после получения этих полей из таблицы текущей сессии. График использует отдельную дневную историю.'));
+ else if(!l.Lot||!l.Step||!l.Tick||!l.Margin)box.append(hint('Для этой серии ISS передала не все параметры. Прочерк означает отсутствие значения в снимке.'));
  paintTrend();
 }
 function paintTrend(){
@@ -214,6 +239,7 @@ function paintTrend(){
  };
  svg.onpointerleave=()=>show(rows.length-1);show(rows.length-1);
  wrap.append(svg,line(el('small',date(series[0].Day)),el('small',date(last))),info);dst.append(wrap);
+ if(last&&last>snapshot.Day)dst.append(hint('Дневная история свежее снимка рынка. Цена вверху относится к '+date(snapshot.Day)+'.'));
  if(trend.Warning)dst.append(hint('Сохранённая история · '+trend.Warning));
 }
 let chartTimer;

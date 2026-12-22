@@ -84,3 +84,7 @@
  .ledger-list{padding:14px}
  .ledger-list td,.ledger-list th{font-size:12px;padding:9px 6px}
 }
+.market-counts{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+.market-counts div{background:#f2f6fd;padding:9px 10px;border-radius:9px}
+.market-counts b{display:block;font-size:17px}
+#marketSource p{margin:8px 0;font-size:13px;color:#516581}
