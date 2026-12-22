@@ -124,7 +124,7 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 	if !market.Date(z.Date) || z.Date < z.FundedUntil {
 		return z, errors.New("нет актуальной общей даты оценки")
 	}
-	if c.Level != "FIX" && z.Date < market.CategoryStart {
+	if market.Category(c.Level) && z.Date < market.CategoryStart {
 		return z, errors.New("категории доступны с 01.04.2025")
 	}
 	for i, p := range c.Positions {
@@ -228,10 +228,11 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 
 // RateAt caps the day's rates at the timestamp of the market snapshot.
 func RateAt(rates []market.Rate, code, level, day, stamp string) int64 {
+	level = market.RateLevel(level, day)
 	cutoff := min(stamp, day+" 23:59:59")
 	var chosen market.Rate
 	for _, r := range rates {
-		if r.Date == day && r.Asset == market.Assets[code] && r.Level == level && r.Stamp <= cutoff && r.Stamp > chosen.Stamp {
+		if r.Date == day && r.Asset == market.Assets[code] && r.Level == level && r.Usable() && r.Stamp <= cutoff && r.Stamp > chosen.Stamp {
 			chosen = r
 		}
 	}

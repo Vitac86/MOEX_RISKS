@@ -62,6 +62,9 @@
 #orderError{margin:10px 0}
 #modal #orderError+.primary{width:100%}
 #ratesNote{margin-top:8px}
+#ratesNote .rate-coverage{margin:5px 0}
+#ratesNote .rate-coverage b{font-variant-numeric:tabular-nums;color:var(--ink)}
+#ratesNote .rate-gap,#ratesNote b.rate-gap{color:#994214}
 #metric{width:53%;padding:0 6px;font-size:12px;font-weight:600;height:30px}
 .carry-summary{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;margin-top:14px;color:#455b77}
 .carry-summary b{color:#193858}

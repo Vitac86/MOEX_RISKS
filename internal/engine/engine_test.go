@@ -276,3 +276,79 @@ func TestOneEntryPerDateAndInclusiveHorizon(t *testing.T) {
 		t.Fatal(r.Entries)
 	}
 }
+
+func TestFullHistorySwitchesSourceInsideTrade(t *testing.T) {
+	c := cfg()
+	c.Level, c.Horizon = "FULL", 3
+	d := series(10000, 10000, 9000, 10000)
+	dates := []string{"2025-03-28", "2025-03-31", "2025-04-01", "2025-04-02"}
+	for i, day := range dates {
+		d.Bars[i].Date = day
+		for _, level := range []string{"BASE", "H"} {
+			ppm := int64(900000) // wrong source would disqualify or close this trade
+			if (i < 2) == (level == "BASE") {
+				ppm = []int64{100000, 120000, 200000, 150000}[i]
+			}
+			d.Rates = append(d.Rates, market.Rate{Date: day, Asset: "USDRUBTOM", Level: level, Stamp: day + " 10:00:00", PPM: ppm})
+		}
+	}
+	*d.Bars[0].Funding = 980
+	*d.Bars[1].Funding = 50
+	*d.Bars[2].Funding = 51
+	r, err := Run(d, c, dates[0])
+	if err != nil || len(r.Entries) != 1 || len(r.Path) != 3 {
+		t.Fatal(r, err)
+	}
+	e := r.Entries[0]
+	if r.MinEntryMargin != 1000 || r.Path[0].Margin != 1200 || r.Path[1].Margin != 1800 || e.ExitDay != 2 || e.Funding != 101 || e.ExitNPR2 != -1 {
+		t.Fatal(e, r.Path)
+	}
+	if p, err := Plan(d, c, 0, 5000); err != nil || p.Base != 1 || p.Capital != 2001 {
+		t.Fatal(p, err)
+	}
+	if RateAt(d.Rates, "USDRUBF", "FULL", dates[1], dates[1]+" 12:00:00") != 120000 || RateAt(d.Rates, "USDRUBF", "FULL", dates[2], dates[2]+" 12:00:00") != 200000 {
+		t.Fatal("valuation disagrees with replay")
+	}
+	c.Level = "H"
+	if r := run(t, d, c); r.Sessions != 2 || r.FirstDate != dates[2] {
+		t.Fatal(r)
+	}
+	c.Level = "FULL"
+	for _, i := range []int{2, 5} {
+		original := d.Rates[i].Stamp
+		d.Rates[i].Stamp = "2025-04-03 00:01:00"
+		if r := run(t, d, c); r.Curve[2].Missing != 1 || r.Curve[2].Base != 0 {
+			t.Fatal("fallback or lookahead", r.Curve)
+		}
+		d.Rates[i].Stamp = original
+	}
+}
+
+func TestFullHistorySample(t *testing.T) {
+	c := cfg()
+	c.Horizon, c.Max = 102, 500
+	var d market.Data
+	boundary, _ := time.Parse(time.DateOnly, "2025-04-01")
+	price, zero := int64(8300000), int64(0)
+	for i := -591; i < 439; i++ {
+		date := boundary.AddDate(0, 0, i).Format(time.DateOnly)
+		level := "BASE"
+		if i >= 0 {
+			level = "H"
+		}
+		d.Bars = append(d.Bars, market.Bar{Date: date, Code: "USDRUBF", Price: &price, Funding: &zero})
+		d.Rates = append(d.Rates, market.Rate{Date: date, Asset: "USDRUBTOM", Level: level, Stamp: date + " 12:00:00", PPM: 150000})
+	}
+	c.Level = "H"
+	if got := run(t, d, c).Curve[101].Base; got != 337 {
+		t.Fatal(got)
+	}
+	c.Level = "FULL"
+	if got := run(t, d, c).Curve[101].Base; got != 928 {
+		t.Fatal(got)
+	}
+	c.Common = true
+	if got := run(t, d, c).Curve[101].Base; got != 530 {
+		t.Fatal(got)
+	}
+}

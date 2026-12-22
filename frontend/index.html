@@ -83,12 +83,13 @@
   <div class="line"><label for="level">Ставка обеспечения</label></div>
   <select id="level">
     <option value="FIX">Ввести вручную</option>
+    <option value="FULL">ISS · Вся история</option>
     <option value="H">ISS · КПУР</option>
     <option value="M">ISS · КСУР</option>
     <option value="L">ISS · КНУР</option>
     <option value="E">ISS · КОУР</option>
   </select>
-  <p id="ratesNote" class="muted" hidden>Ставки ISS загружаются автоматически</p>
+  <div id="ratesNote" class="muted" hidden></div>
   <div class="line positions"><h3>Позиции</h3><span class="muted" id="lots"></span></div>
   <section id="positions"></section>
   <button class="add" id="add">＋ Добавить позицию</button>

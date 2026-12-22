@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/Vitac86/MOEX_RISKS/internal/engine"
+	"github.com/Vitac86/MOEX_RISKS/internal/iss"
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 	"strings"
 	"testing"
@@ -200,5 +202,70 @@ func TestLatestUsesOnlyPublishedRates(t *testing.T) {
 	}
 	if _, err := a.Latest([]string{"USDRUBF", "USDRUBF"}, "FIX"); err == nil {
 		t.Fatal("duplicated leg")
+	}
+}
+
+type archiveFeed struct {
+	simulated
+	requests chan string
+}
+
+func (s archiveFeed) Rates(_ context.Context, day string) ([]market.Rate, error) {
+	s.requests <- day
+	if day == "2025-03-28" {
+		return nil, iss.ErrNoRates
+	}
+	levels := []string{"H", "M", "L", "E"}
+	if day < "2025-04-01" {
+		levels = []string{"BASE"}
+	}
+	var out []market.Rate
+	for _, asset := range market.Assets {
+		for _, level := range levels {
+			out = append(out, market.Rate{Date: day, Asset: asset, Level: level, Stamp: day + " 10:00:00", PPM: 150000})
+		}
+	}
+	return out, nil
+}
+
+func TestFullSyncResumesAcrossGap(t *testing.T) {
+	a, err := openApp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.db.Close()
+	f := archiveFeed{requests: make(chan string, 20)}
+	a.source = f
+	const code = "USDRUBF"
+	price, zero := int64(8300000), int64(0)
+	var bars []market.Bar
+	for _, day := range []string{"2025-03-26", "2025-03-27", "2025-03-28", "2025-03-31", "2025-04-01", "2025-04-02"} {
+		bars = append(bars, market.Bar{Date: day, Code: code, Price: &price, Funding: &zero})
+	}
+	if err = a.db.SaveBars(code, "2025-03-26", "2025-04-02", bars); err != nil {
+		t.Fatal(err)
+	}
+	syncDates := func(kind, from, to string, n int) {
+		t.Helper()
+		if _, err := a.Sync(kind, from, to); err != nil || len(f.requests) != n {
+			t.Fatal(kind, err, len(f.requests))
+		}
+		for range n {
+			<-f.requests
+		}
+	}
+	syncDates("rates", "", "", 2)
+	syncDates("fullRates", "2025-03-31", "2025-04-01", 1)
+	syncDates("fullRates", "", "", 3)
+	syncDates("fullRates", "", "", 1) // retry just the missing date
+	syncDates("rates", "", "", 0)
+	st, err := a.Status()
+	if err != nil || st.BaseRates != 3 || st.Rates != 2 {
+		t.Fatal(st, err)
+	}
+	c := engine.Config{Level: "FULL", Positions: []engine.Position{{Code: code, Lots: 1}}, DepositBP: 2000, Max: 2, Horizon: 1}
+	r, err := a.Calculate(c, "")
+	if err != nil || r.Rates.BaseReady != 3 || r.Rates.CategoryReady != 2 || r.Rates.FirstGap != "2025-03-28" || r.Rates.GapCode != code || r.Curve[0].Missing != 2 || r.Curve[0].Base != 3 || r.Curve[1].Base != 1 {
+		t.Fatal(r, err)
 	}
 }

@@ -130,3 +130,41 @@ func TestIndicativeQuote(t *testing.T) {
 		t.Fatal("null LAST accepted")
 	}
 }
+
+func TestHistoricalBaseRatePages(t *testing.T) {
+	const page = `{"limits":{"columns":["TRADEDATE","ASSETCODE","MR1","UPDATETIME"],"data":[["2025-03-31","USDRUBTOM",0.125000,"2025-03-2%d 16:00:00"]]},"limits.cursor":{"columns":["INDEX","TOTAL","PAGESIZE"],"data":[[%d,2,1]]}}`
+	c := fake(func(r *http.Request) string {
+		if r.URL.Path != "/iss/rms/engines/futures/objects/limits.json" || r.URL.Query().Get("date") != "2025-03-31" {
+			t.Fatal(r.URL)
+		}
+		if r.URL.Query().Get("start") == "0" {
+			return fmt.Sprintf(page, 7, 0)
+		}
+		return fmt.Sprintf(page, 8, 1)
+	})
+	rr, err := c.Rates(t.Context(), "2025-03-31")
+	if err != nil || len(rr) != 2 || rr[0].PPM != 125000 || rr[1].Level != "BASE" {
+		t.Fatal(rr, err)
+	}
+	for _, bad := range []string{"2025-04-01", "2025-03-31"} {
+		c = fake(func(r *http.Request) string {
+			index := 0
+			if r.URL.Query().Get("start") == "1" {
+				index = 1
+			}
+			return strings.Replace(fmt.Sprintf(page, 7, index), "2025-03-31", bad, 1)
+		})
+		if _, err := c.Rates(t.Context(), "2025-03-31"); err == nil {
+			t.Fatal("wrong day or duplicate accepted")
+		}
+	}
+}
+
+func TestArchiveNullDoesNotStopOtherCurrencies(t *testing.T) {
+	const raw = `{"limits":{"columns":["TRADEDATE","ASSETCODE","MR1","UPDATETIME"],"data":[["2024-12-20","USDRUBTOM",0.15,"2024-12-20 11:00:00"],["2024-12-20","USDRUBTOM",null,"2024-12-20 15:00:00"],["2024-12-20","CNYRUBTOM",0.08,"2024-12-19 10:00:00"]]},"limits.cursor":{"columns":["INDEX","TOTAL","PAGESIZE"],"data":[[0,3,1000]]}}`
+	c := fake(func(*http.Request) string { return raw })
+	r, err := c.Rates(t.Context(), "2024-12-20")
+	if err != nil || len(r) != 1 || r[0].Asset != "CNYRUBTOM" || r[0].PPM != 80000 {
+		t.Fatal(r, err)
+	}
+}

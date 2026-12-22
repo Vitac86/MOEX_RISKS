@@ -19,4 +19,6 @@ Use this prompt with a local Codex session in a checkout of this repository if n
 >
 > For 0.4.1, start with a disposable copy of a 0.4.0 database containing the RFUD historical seed. Keep the sources dialog open during the first successful market poll. Check that the view changes from historical to current even if fewer than half as many codes arrive. Verify coverage, time of the next poll and missing fields against ISS. Confirm the new snapshot and journal survive an offline restart.
 >
+> For 0.5.0, switch from H to «ISS · Вся история» and test March through April 2025. Check limits for March 31 and rclimits (H) for April 1 against their original ISS responses. Confirm a trade spans the switch without restarting funding. Test early dates in December 2022 and mid-2024. Verify the per-portfolio rate counts, full-period selection, and missing dates. Use a disposable database to confirm cached category rows are reused across restarts. Switching back to H must restore the April cutoff.
+>
 > Reproduce any failure with a minimal synthetic regression test, fix the root cause, run tests and rebuild. Summarise what was actually verified in Russian, give the path to the executable and state any unresolved limitation. Leave changes locally for review unless I ask you to push.

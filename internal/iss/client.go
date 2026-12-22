@@ -7,11 +7,13 @@ import (
 	"crypto/x509"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,7 +140,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MOEXRisks/0.4.1")
+		req.Header.Set("User-Agent", "MOEXRisks/0.5.0")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err
@@ -252,20 +254,32 @@ func bars(rows []row, code, from, to string) ([]market.Bar, error) {
 	return out, nil
 }
 
+// ErrNoRates distinguishes a valid empty response from a failed request.
+var ErrNoRates = errors.New("нет валютных ставок ISS")
+
 func (c *Client) Rates(ctx context.Context, date string) ([]market.Rate, error) {
-	if !market.Date(date) || date < market.CategoryStart {
-		return nil, fmt.Errorf("дата вне периода модели по категориям")
+	if !market.Date(date) || date < market.First {
+		return nil, fmt.Errorf("дата вне периода модели")
 	}
-	rr, err := c.pages(ctx, "rms/engines/futures/objects/rclimits.json", "rclimits", url.Values{"date": {date}})
+	block := "rclimits"
+	if date < market.CategoryStart {
+		block = "limits"
+	}
+	rr, err := c.pages(ctx, "rms/engines/futures/objects/"+block+".json", block, url.Values{"date": {date}})
 	if err != nil {
 		return nil, err
 	}
+	return parseRates(rr, date, block)
+}
+
+func parseRates(rr []row, date, block string) ([]market.Rate, error) {
 	keep := map[string]bool{}
 	for _, asset := range market.Assets {
 		keep[asset] = true
 	}
 	var out []market.Rate
 	seen := map[[3]string]bool{}
+	missing := map[[2]string]bool{}
 	for _, r := range rr {
 		if r.str("TRADEDATE") != date {
 			return nil, fmt.Errorf("ISS вернул ставки за другую дату")
@@ -274,17 +288,35 @@ func (c *Client) Rates(ctx context.Context, date string) ([]market.Rate, error) 
 		if !keep[a] {
 			continue
 		}
+		if block == "limits" {
+			if _, exists := r["LEVEL"]; exists {
+				return nil, fmt.Errorf("неожиданное поле LEVEL в limits")
+			}
+			l = market.BaseLevel
+		} else if !market.Category(l) {
+			return nil, fmt.Errorf("неизвестная категория ISS для %s", a)
+		}
 		key := [3]string{a, l, ts}
 		ppm, scaleErr := r.scaled("MR1", 1000000)
 		_, stampErr := time.Parse(time.DateTime, ts)
-		if len(l) != 1 || !strings.Contains("LMHE", l) || stampErr != nil || scaleErr != nil || ppm == nil || *ppm <= 0 || *ppm > 5000000 || seen[key] {
+		if stampErr != nil || scaleErr != nil || seen[key] || ppm != nil && (*ppm <= 0 || *ppm > 5000000) {
 			return nil, fmt.Errorf("ошибка ставки %s %s за %s", a, l, date)
 		}
 		seen[key] = true
+		if ppm == nil {
+			// Don't treat a null update as permission to use an earlier value.
+			if ts <= date+" 23:59:59" {
+				missing[[2]string{a, l}] = true
+			}
+			continue
+		}
 		out = append(out, market.Rate{Date: date, Asset: a, Level: l, Stamp: ts, PPM: *ppm})
 	}
+	if len(missing) > 0 {
+		out = slices.DeleteFunc(out, func(r market.Rate) bool { return missing[[2]string{r.Asset, r.Level}] })
+	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("нет валютных ставок за %s", date)
+		return nil, fmt.Errorf("%w за %s", ErrNoRates, date)
 	}
 	return out, nil
 }

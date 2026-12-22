@@ -57,3 +57,33 @@ func TestCache(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestBaseRatesUpgradeAndPartialRefresh(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "cache.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	day := "2025-03-31"
+	for _, code := range []string{"USDRUBF", "CNYRUBF"} {
+		if err = db.SaveBars(code, day, day, []market.Bar{{Date: day, Code: code}}); err != nil {
+			t.Fatal(err)
+		}
+		r := market.Rate{Date: day, Asset: market.Assets[code], Level: "BASE", PPM: 120000, Stamp: day + " 08:00:00"}
+		if err = db.SaveRates(day, []market.Rate{r}); err != nil {
+			t.Fatal(err)
+		}
+		r.Level = "H"
+		if err = db.SaveRates(day, []market.Rate{r}); err == nil {
+			t.Fatal("pre-category H accepted")
+		}
+	}
+	d, err := db.Read()
+	if err != nil || len(d.Rates) != 2 || len(Needed(d, "", "")) != 0 {
+		t.Fatal(err, d)
+	}
+	d.Rates[0].Stamp = "2025-04-01 00:01:00"
+	if n := Needed(d, "", ""); len(n) != 1 || n[0] != day {
+		t.Fatal(n)
+	}
+}

@@ -81,6 +81,28 @@ function renderPositions(){
   });
   $('add').hidden=cfg.positions.length===codes.length;
   $('ratesNote').hidden=cfg.level==='FIX';
+  $('ratesNote').replaceChildren();
+}
+function showRates(r){
+  const note=$('ratesNote'),mode=configUsed.Level;
+  note.hidden=mode==='FIX';
+  note.replaceChildren();
+  if(note.hidden)return;
+  const a=r.Rates;
+  if(mode==='FULL'){
+    note.append(el('p','До 01.04.2025 берём базовую MR1, с этой даты — КПУР.'));
+  }else if(!configUsed.From||configUsed.From<'2025-04-01'){
+    note.append(el('p','Категории в модели доступны с 01.04.2025. Для ранних дат выберите «ISS · Вся история».'));
+  }
+  const coverage=(label,ready,total)=>{
+    if(!total)return;
+    const row=el('div',undefined,'line rate-coverage');
+    row.append(el('span',label),el('b',fmt(ready)+' из '+fmt(total),ready<total?'rate-gap':''));
+    note.append(row);
+  };
+  if(mode==='FULL')coverage('Базовая MR1',a.BaseReady,a.BaseDays);
+  coverage(mode==='FULL'?'КПУР':'Сессии со ставкой',a.CategoryReady,a.CategoryDays);
+  if(a.FirstGap)note.append(el('p','Первая недостающая ставка — '+a.GapCode+' за '+date(a.FirstGap)+'.','rate-gap'));
 }
 function controls(){
   tabs('mode',cfg.mode);tabs('max',cfg.max);tabs('view',view);
@@ -135,9 +157,10 @@ function setDay(v){
 function choose(v){$('horizon').value=v;setDay(v)}
 function render(){
   const r=result,p=r.Curve[configUsed.Horizon-1];
+  showRates(r);
   const missing=cfg.positions.filter(pos=>!statusInfo?.Quotes?.some(q=>q.Code===pos.code&&q.Count)).map(pos=>pos.code);
   $('asof').textContent=r.LastComplete?'Данные по '+date(r.LastComplete):'Источники данных';
-  $('dataDot').classList.toggle('warn',!r.LastComplete||r.LastComplete!==r.LastDate||r.LastComplete<statusInfo?.Until);
+  $('dataDot').classList.toggle('warn',!r.LastComplete||r.LastComplete!==r.LastDate||r.LastComplete<statusInfo?.Until||!!r.Rates.FirstGap);
   $('range').textContent=(r.Sessions?date(r.FirstDate)+' — '+date(r.LastDate)+'  ·  '+fmt(r.Sessions)+' сесс.':'Нет сессий')+
     (cfg.level==='FIX'?'  ·  Ручные ставки':'  ·  '+$('level').selectedOptions[0].textContent)+
     (configUsed.Common?'  ·  Единая выборка на '+fmt(configUsed.Max)+' сесс.':'');
@@ -170,10 +193,12 @@ function render(){
     else {
       if(p.Unfunded)reason='На всех датах с полными данными капитал ниже модельного ГО. Минимальное ГО для входа — '+money(r.MinEntryMargin)+' ₽.'+
         (configUsed.Cash?' Не хватает как минимум '+money(r.MinEntryMargin-configUsed.Cash)+' ₽.':'');
-      if(p.Missing)reason+=(reason?' ':'')+'Есть пропуски в данных портфеля.'+(cfg.level!=='FIX'?' Ставки запрашиваются автоматически. Категории доступны в модели с 01.04.2025.':'');
+      if(p.Missing)reason+=(reason?' ':'')+'Есть пропуски в данных портфеля.'+(r.Rates.FirstGap?' Ставки запрашиваются автоматически.':'');
     }
   }else if(!r.LastComplete||r.LastComplete<r.LastDate){
     reason='Часть последних сессий исключена из-за неполных данных портфеля.';
+  }else if(r.Rates.FirstGap&&p.Missing){
+    reason='Ставки есть не за все сессии. В частотах учтены только входы с полными данными за весь срок.';
   }
   $('invalid').hidden=!reason;$('invalid').textContent=reason;
   const noData=!r.Curve.some(point=>point.Base);
@@ -382,7 +407,8 @@ function help(){
     el('h3','Условия входа'),
     el('p','В выбранный день сразу открываются все позиции по расчётным ценам. Один контракт соответствует 1 000 единиц валюты. Капитал задаётся в рублях либо как процент от суммы абсолютных номиналов. В последнем случае он меняется с датой входа.'),
     el('h3','Маржа и фандинг'),
-    el('p','Маржа позиции равна абсолютному количеству контрактов × 1 000 × текущая расчётная цена × ставка. Используется ваша постоянная ставка или MR1 выбранной категории на конкретный день. Для ISS берётся последняя доступная запись с отметкой времени не позднее 23:59:59 этой торговой даты. Даты до 01.04.2025 исключаются в режиме категорий.'),
+    el('p','Маржа позиции равна абсолютному количеству контрактов × 1 000 × текущая расчётная цена × ставка. Используется ваша постоянная ставка или MR1 за конкретный день. Берётся последняя запись ISS не позднее 23:59:59 торговой даты.'),
+    el('p','«ISS · Вся история» объединяет базовую MR1 из limits до 01.04.2025 и MR1 для КПУР из rclimits с 01.04.2025. Источник меняется в день перехода даже для уже открытой позиции. Ранний период моделируется по базовой ставке без присвоения категории. Для отдельных категорий расчёт начинается с 01.04.2025. Счётчики под выбором ставки показывают сессии, в которых она известна для всех позиций. Пропуски не заполняются.'),
     el('p','Фандинг начисляется со следующей сессии. Дневной результат равен количеству со знаком × 1 000 × (изменение расчётной цены − SWAPRATE). Положительная ставка уменьшает средства лонга. Отсутствие значения исключает затронутые периоды, ноль допустим.'),
     el('p','НПР1 равен средствам минус сумма модельного ГО. Для НПР2 вычитается половина этой суммы. Условие события строго ниже нуля. Нет корректировок за концентрацию, межконтрактных скидок, комиссий, пополнений, заявок и фактического исполнения брокером. Результат оценочный, особенно для крупных позиций.'),
     el('h3','Выборка'),
@@ -394,8 +420,10 @@ function sources(){
   const tbl=el('table');
   table(tbl,['Контракт','Начало','Последняя дата','Сессии','Неполные строки'],
     statusInfo.Quotes.map(q=>[q.Code,date(q.First),date(q.Last),q.Count,q.Gaps]));
-  modal('Источники и обновление · 0.4.1',sourceStatus(),el('h3','Дневные данные валютной модели'),tbl,
-   hint('Ставки ISS · '+fmt(statusInfo.Rates)+' дат в базе. При выборе категории недостающие ставки запрашиваются автоматически. История загружается по вчерашнее число по Москве. Финансовая информация хранится локально.'));
+  modal('Источники и обновление · 0.5.0',sourceStatus(),el('h3','Дневные данные валютной модели'),tbl,
+   pair('Дат с базовой MR1 до 01.04.2025 · limits',fmt(statusInfo.BaseRates)),
+   pair('Дат со ставками по категориям с 01.04.2025 · rclimits',fmt(statusInfo.Rates)),
+   hint('Здесь учтены даты хотя бы с одной ставкой. Покрытие по выбранным позициям указано в разделе «Анализ риска». Недостающие ставки запрашиваются автоматически. История загружается по вчерашнее число по Москве. Данные портфеля хранятся локально.'));
 }
 function notice(text,kind=''){
   $('notice').className=kind;
@@ -410,20 +438,20 @@ function scheduleRates(){
    const k=[cfg.level,cfg.from,cfg.to,statusInfo.Until].join('|');
    if(k===rateRequest)return;
    if(busy){queuedRates=true;return}
-   rateRequest=k;sync('rates');
+   rateRequest=k;sync(cfg.level==='FULL'?'fullRates':'rates');
  },640);
 }
 async function sync(kind){
  if(busy)return;
  busy=true;
  const {from,to}=cfg;
- notice('Обновление дневных данных ISS…','progress');
+ notice(kind==='quotes'?'Обновление дневных данных ISS…':'Проверяем ставки ISS за выбранный период…','progress');
  progressTimer=setInterval(async()=>{
   try{const msg=await api.Progress();if(busy&&msg)notice(msg,'progress')}catch{}
  },700);
  try{
   if(kind==='quotes')await api.Sync(kind,'','');
-  else await api.Sync('rates',from,to);
+  else await api.Sync(kind,from,to);
   if(kind==='quotes'&&needsRates())await api.Sync('recent','','');
   notice('');
  }catch(e){notice('Дневные данные · '+explain(e)+'. Повторим автоматически.')}

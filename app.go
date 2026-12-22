@@ -37,11 +37,11 @@ type Coverage struct {
 	Count, Gaps       int
 }
 type Status struct {
-	Quotes         []Coverage
-	Rates          int
-	Until, Warning string
-	MaxLots        int
-	MaxCash        int64
+	Quotes           []Coverage
+	Rates, BaseRates int
+	Until, Warning   string
+	MaxLots          int
+	MaxCash          int64
 }
 
 func yesterday() string {
@@ -114,9 +114,16 @@ func (a *App) Status() (Status, error) {
 	}
 	unique := map[string]bool{}
 	for _, r := range data.Rates {
+		if !r.Usable() || unique[r.Date] {
+			continue
+		}
 		unique[r.Date] = true
+		if r.Level == market.BaseLevel {
+			s.BaseRates++
+		} else {
+			s.Rates++
+		}
 	}
-	s.Rates = len(unique)
 	return s, nil
 }
 
@@ -139,7 +146,7 @@ func (a *App) Progress() string { a.mu.Lock(); defer a.mu.Unlock(); return a.pro
 func (a *App) note(s string)    { a.mu.Lock(); a.progress = s; a.mu.Unlock() }
 
 // Sync publishes a full response per instrument or per rate date. Cancelling
-// never invalidates completed batches. Archive loads are explicit and resumable.
+// never invalidates completed batches. Archive loads are resumable.
 func (a *App) Sync(kind, from, to string) (string, error) {
 	if a.source == nil {
 		return "", errors.New(a.initError)
@@ -191,7 +198,10 @@ func (a *App) Sync(kind, from, to string) (string, error) {
 			return "", errors.New(strings.Join(failures, " · "))
 		}
 		return "История проверена по ISS", nil
-	case "rates", "recent":
+	case "rates", "recent", "fullRates":
+		if kind != "fullRates" {
+			from = max(from, market.CategoryStart)
+		}
 		if kind == "recent" {
 			through, _ := time.Parse(time.DateOnly, yesterday())
 			from = max(from, through.AddDate(0, 0, -10).Format(time.DateOnly))
@@ -223,7 +233,7 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 	close(pending)
 	var wg sync.WaitGroup
 	var commit sync.Mutex
-	saved := 0
+	saved, skipped := 0, 0
 	a.note(fmt.Sprintf("Ставки · сохранено 0 из %d", len(dates)))
 	for range min(workers, len(dates)) {
 		wg.Go(func() {
@@ -232,7 +242,7 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 					return
 				}
 				rr, err := a.source.Rates(ctx, d)
-				if err != nil {
+				if err != nil && !errors.Is(err, iss.ErrNoRates) {
 					stop(fmt.Errorf("ставки за %s · %w", d, err))
 					return
 				}
@@ -243,14 +253,16 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 					commit.Unlock()
 					return
 				}
-				err = a.db.SaveRates(d, rr)
-				if err != nil {
+				if errors.Is(err, iss.ErrNoRates) {
+					skipped++
+				} else if err = a.db.SaveRates(d, rr); err != nil {
 					stop(fmt.Errorf("ставки за %s · %w", d, err))
 					commit.Unlock()
 					return
+				} else {
+					saved++
 				}
-				saved++
-				a.note(fmt.Sprintf("Ставки · сохранено %d из %d · %s", saved, len(dates), d))
+				a.note(fmt.Sprintf("Ставки ISS · проверено %d из %d · сохранено %d · %s", saved+skipped, len(dates), saved, d))
 				commit.Unlock()
 			}
 		})
@@ -261,6 +273,9 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 			return fmt.Sprintf("Остановлено. Сохранено сессий — %d из %d", saved, len(dates)), nil
 		}
 		return "", fmt.Errorf("%w. Сохранено сессий — %d из %d", cause, saved, len(dates))
+	}
+	if skipped > 0 {
+		return fmt.Sprintf("Сохранено дат ставок — %d. Без валютных ставок ISS — %d.", saved, skipped), nil
 	}
 	return fmt.Sprintf("Загружено дат ставок — %d", saved), nil
 }

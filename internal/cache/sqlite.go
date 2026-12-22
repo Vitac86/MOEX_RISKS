@@ -94,12 +94,18 @@ func (d *DB) SaveRates(day string, rates []market.Rate) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("DELETE FROM rates WHERE session=?", day); err != nil {
-		return err
-	}
+	// A partial response for one asset must not erase the other stored series.
+	replaced := map[[2]string]bool{}
 	for _, r := range rates {
-		if r.Date != day {
-			return fmt.Errorf("дата ставки не соответствует запросу")
+		if r.Date != day || (day < market.CategoryStart && r.Level != market.BaseLevel) || (day >= market.CategoryStart && !market.Category(r.Level)) {
+			return fmt.Errorf("источник или дата ставки не соответствует запросу")
+		}
+		key := [2]string{r.Asset, r.Level}
+		if !replaced[key] {
+			if _, err = tx.Exec("DELETE FROM rates WHERE session=? AND asset=? AND level=?", day, r.Asset, r.Level); err != nil {
+				return err
+			}
+			replaced[key] = true
 		}
 		if _, err = tx.Exec("INSERT INTO rates VALUES(?,?,?,?,?)", day, r.Asset, r.Level, r.Stamp, r.PPM); err != nil {
 			return err
@@ -151,7 +157,7 @@ func (d *DB) Read() (market.Data, error) {
 func Needed(data market.Data, from, to string) []string {
 	present := map[string]map[string]bool{}
 	for _, r := range data.Rates {
-		if r.Stamp > r.Date+" 23:59:59" {
+		if !r.Usable() {
 			continue
 		}
 		if present[r.Date] == nil {
@@ -163,13 +169,18 @@ func Needed(data market.Data, from, to string) []string {
 	seen := map[string]bool{}
 	for _, b := range data.Bars {
 		day := b.Date
-		if seen[day] || day < market.CategoryStart || day < from || to != "" && day > to {
+		if seen[day] || day < market.First || day < from || to != "" && day > to {
+			continue
+		}
+		if day < market.CategoryStart {
+			if present[day][market.Assets[b.Code]+market.BaseLevel] {
+				continue
+			}
+		} else if len(present[day]) == len(market.Codes)*4 {
 			continue
 		}
 		seen[day] = true
-		if len(present[day]) < len(market.Codes)*4 {
-			dates = append(dates, day)
-		}
+		dates = append(dates, day)
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(dates)))
 	return dates

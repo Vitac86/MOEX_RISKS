@@ -5,6 +5,26 @@ import "time"
 
 const First = "2022-12-05"
 const CategoryStart = "2025-04-01"
+const FullHistory = "FULL" // selection in the model
+const BaseLevel = "BASE"   // synthetic label for a limits row with no LEVEL
+
+func Category(level string) bool {
+	return level == "H" || level == "E" || level == "M" || level == "L"
+}
+
+// RateLevel resolves the source for each observation, even inside a trade.
+func RateLevel(mode, day string) string {
+	if mode == FullHistory {
+		if day < CategoryStart {
+			return BaseLevel
+		}
+		return "H"
+	}
+	if Category(mode) && day >= CategoryStart {
+		return mode
+	}
+	return ""
+}
 
 var Codes = []string{"USDRUBF", "EURRUBF", "CNYRUBF"}
 var Assets = map[string]string{"USDRUBF": "USDRUBTOM", "EURRUBF": "EURRUBTOM", "CNYRUBF": "CNYRUBTOM"}
@@ -22,6 +42,11 @@ type Bar struct {
 type Rate struct {
 	Date, Asset, Level, Stamp string
 	PPM                       int64
+}
+
+func (r Rate) Usable() bool {
+	return r.PPM > 0 && r.PPM <= 5_000_000 && r.Stamp != "" && r.Stamp <= r.Date+" 23:59:59" &&
+		(r.Date < CategoryStart && r.Level == BaseLevel || r.Date >= CategoryStart && Category(r.Level))
 }
 
 type Data struct {

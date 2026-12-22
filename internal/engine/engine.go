@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 )
@@ -25,7 +24,7 @@ type Config struct {
 	Positions    []Position
 	Cash         int64  // fixed kopecks if DepositBP == 0
 	DepositBP    int64  // basis points of gross notional
-	Level        string // FIX or ISS client category
+	Level        string // FIX, FULL or ISS client category
 	From, To     string // inclusive observation period
 	Horizon, Max int
 	Common       bool
@@ -45,6 +44,7 @@ type PathDay struct {
 	Equity, Margin, Funding, Move, NPR1, NPR2 int64
 }
 type Result struct {
+	Rates                             RateCoverage
 	Curve                             []Point
 	Stats                             Summary
 	Legs                              []Fill
@@ -53,6 +53,12 @@ type Result struct {
 	FirstDate, LastDate, LastComplete string
 	Sessions                          int
 	MinEntryMargin, MaxEntryMargin    int64 // complete candidates before capital check, selected horizon
+}
+
+// A session counts only when the selected rate exists for every portfolio leg.
+type RateCoverage struct {
+	BaseDays, BaseReady, CategoryDays, CategoryReady int
+	FirstGap, GapCode                                string
 }
 
 func (c Config) validate() error {
@@ -65,7 +71,7 @@ func (c Config) validate() error {
 	if c.DepositBP < 0 || c.DepositBP > 100000 || c.DepositBP == 0 && (c.Cash < 1 || c.Cash > MaxCash) {
 		return errors.New("проверьте начальный капитал")
 	}
-	if c.Level != "FIX" && (len(c.Level) != 1 || !strings.Contains("LMHE", c.Level)) {
+	if c.Level != "FIX" && c.Level != market.FullHistory && !market.Category(c.Level) {
 		return errors.New("неизвестный режим маржи")
 	}
 	seen := map[string]bool{}
@@ -88,6 +94,7 @@ func (c Config) validate() error {
 }
 
 type session struct {
+	missingRate              string
 	date                     string
 	gross, net, margin, cost int64
 	priced, funded           bool
@@ -102,7 +109,7 @@ func roundedShare(value, factor, scale int64) int64 {
 }
 
 func prepare(data market.Data, c Config) []session {
-	if c.Level != "FIX" {
+	if market.Category(c.Level) {
 		c.From = max(c.From, market.CategoryStart)
 	}
 	quotes := map[string]map[string]market.Bar{}
@@ -118,7 +125,7 @@ func prepare(data market.Data, c Config) []session {
 	rates := map[rateKey]market.Rate{}
 	for _, r := range data.Rates {
 		// End-of-date proxy. Never attach tomorrow's update to today's observation.
-		if r.Level != c.Level || r.Date < market.CategoryStart || r.Stamp > r.Date+" 23:59:59" {
+		if !r.Usable() || r.Level != market.RateLevel(c.Level, r.Date) {
 			continue
 		}
 		key := rateKey{r.Date, r.Asset}
@@ -139,6 +146,9 @@ func prepare(data market.Data, c Config) []session {
 			ppm := p.PPM
 			if c.Level != "FIX" {
 				ppm = rates[rateKey{date, market.Assets[p.Code]}].PPM
+				if ppm == 0 && s.missingRate == "" {
+					s.missingRate = p.Code
+				}
 			}
 			if !exists || b.Price == nil || *b.Price <= 0 || *b.Price > 100000000 || ppm <= 0 || ppm > 5000000 {
 				s.priced = false
@@ -186,9 +196,22 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 		}
 	}
 	for i, start := range days {
+		if c.Level != "FIX" {
+			coverage := &out.Rates
+			total, ready := &coverage.CategoryDays, &coverage.CategoryReady
+			if start.date < market.CategoryStart {
+				total, ready = &coverage.BaseDays, &coverage.BaseReady
+			}
+			*total++
+			if start.missingRate == "" {
+				*ready++
+			} else if coverage.FirstGap == "" {
+				coverage.FirstGap, coverage.GapCode = start.date, start.missingRate
+			}
+		}
 		n := min(c.Max, len(days)-1-i)
 		if c.Common && n < c.Max {
-			break
+			continue
 		}
 		money := c.Cash
 		if c.DepositBP > 0 {
