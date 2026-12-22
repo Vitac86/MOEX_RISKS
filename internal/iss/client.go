@@ -26,7 +26,7 @@ import (
 var root []byte
 
 const endpoint = "https://iss.moex.com/iss/"
-const maxBody = 8 << 20
+const maxBody = 64 << 20
 
 type Client struct {
 	http     *http.Client
@@ -138,7 +138,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MOEXRisks/0.3")
+		req.Header.Set("User-Agent", "MOEXRisks/0.4")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err

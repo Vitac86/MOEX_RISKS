@@ -6,8 +6,10 @@
   <title>MOEX Risks</title>
   <link href="style.css" rel="stylesheet">
   <link href="workbench.css" rel="stylesheet">
+  <link href="desk.css" rel="stylesheet">
   <script src="app.js" defer></script>
   <script src="workbench.js" defer></script>
+  <script src="desk.js" defer></script>
 </head>
 <body>
 <header>
@@ -15,20 +17,60 @@
     <svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" fill="#2558ed" rx="9"/><path d="M7 25V16L12 12V25ZM15 25V12L20 8V25ZM23 25V7L28 11V25Z" fill="white"/></svg>
     MOEX <span>Risks</span>
   </div>
+  <nav id="areas" aria-label="Основное меню">
+   <button data-id="market" class="active">Рынок</button>
+   <button data-id="ledger">Портфель <span id="counter"></span></button>
+   <button data-id="research">Анализ риска</button>
+  </nav>
+  <div class="spacer"></div>
+  <button id="data"><i class="dot warn" id="linkDot"></i><span id="connection">Соединение с ISS</span></button>
+  <button class="quiet" id="help">Методика</button>
+</header>
+<div id="syncAlert" hidden role="status"></div>
+<div id="warning" hidden role="alert"></div>
+<div class="desk" id="marketPage">
+ <div class="line page-top">
+  <div><h1>Фьючерсы</h1><p id="universe" class="muted"></p></div>
+  <div class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg><input id="lookup" type="search" placeholder="Код, название или базовый актив" aria-label="Поиск по рынку"></div>
+ </div>
+ <div class="market-grid">
+  <div class="market-list panel">
+   <div class="line market-controls">
+    <nav class="tabs" id="universes"><button data-id="all" class="active">Все</button><button data-id="stars">Избранное</button><button data-id="held">В портфеле</button></nav>
+    <select id="group" aria-label="Тип инструмента">
+     <option value="all">Все типы</option><option value="perp">Вечные</option><option value="term">С экспирацией</option><option value="other">Другие коды RFUD</option>
+    </select>
+   </div>
+   <div class="market-scroll"><table id="board"></table></div>
+   <div class="line" id="marketsPages"></div>
+  </div>
+  <aside id="instrument"></aside>
+ </div>
+ <footer>Московская биржа · RFUD. Время московское. Цены могут запаздывать на 15 минут и более. Нажмите на строку для просмотра условий контракта.</footer>
+</div>
+<div class="desk" id="ledgerPage" hidden>
+ <div class="line page-top"><div><h1>Портфель</h1><p class="muted" id="ledgerStamp"></p></div>
+  <div class="line"><button id="cashEdit">Капитал</button><button id="newOrder" class="primary">＋ Добавить сделку</button></div>
+ </div>
+ <div id="accountView"></div>
+ <div class="panel ledger-list">
+  <div class="line"><div id="logMode" class="tabs"><button class="active" data-id="open">Позиции</button><button data-id="log">Журнал сделок</button></div><div id="ledgerActions"></div></div>
+  <div id="holdings"></div>
+ </div>
+ <footer>Оценка движения цены использует текущую стоимость шага. Фандинг трёх валютных контрактов показан отдельно. Комиссии, прошлые курсовые переоценки и исполнение не включены. Обеспечение по INITIALMARGIN приведено для справки. Сделки хранятся на компьютере и не отправляются брокеру.</footer>
+</div>
+<div id="researchPage" hidden>
+<div id="researchNav" class="line">
   <nav id="sections" aria-label="Разделы">
     <button data-id="overview" class="active">Обзор</button>
     <button data-id="trades">Сделки</button>
     <button data-id="capital">Капитал</button>
     <button data-id="stress">Стресс-тест</button>
-    <button data-id="book">Мой портфель</button>
+    <button data-id="book">Валютные позиции</button>
   </nav>
-  <div class="spacer"></div>
-  <button class="quiet" id="help">Методика</button>
-  <button id="data"><i class="dot" id="dataDot"></i><span id="asof">Источники</span></button>
-  <button class="primary" id="refresh"><svg viewBox="0 0 24 24" width="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 5v6h-6M4 19v-6h6M20 11A8 8 0 0 0 5 8M4 13a8 8 0 0 0 15 3"/></svg><span>Обновить</span></button>
-</header>
+  <div class="muted"><i class="dot" id="dataDot"></i><span id="asof"></span> · USD, EUR, CNY</div>
+</div>
 <div id="notice" hidden role="status"></div>
-<div id="warning" hidden role="alert"></div>
 <main id="lab">
 <aside>
   <div class="line"><h2>Портфель</h2><button id="reset" class="link">Сбросить</button></div>
@@ -46,7 +88,7 @@
     <option value="L">ISS · КНУР</option>
     <option value="E">ISS · КОУР</option>
   </select>
-  <button id="loadRates" class="link" hidden>Загрузить ставки за период</button>
+  <p id="ratesNote" class="muted" hidden>Ставки ISS загружаются автоматически</p>
   <div class="line positions"><h3>Позиции</h3><span class="muted" id="lots"></span></div>
   <section id="positions"></section>
   <button class="add" id="add">＋ Добавить позицию</button>
@@ -102,22 +144,22 @@
 </main>
 <main id="tracking" hidden>
 <aside>
- <div class="line"><h2>Открытые позиции</h2><button class="link" id="copyBook">Из модели</button></div>
+ <div class="line"><h2>Валютный сценарий</h2><button class="link" id="copyBook">Из модели</button></div>
  <label for="realCash">Внесено на счёт, ₽</label><input id="realCash" type="number" step="0.01" min="0.01">
  <label for="realLevel">Ставка обеспечения</label><select id="realLevel"></select>
  <section id="realRows"></section>
  <button class="add" id="addReal">＋ Добавить позицию</button>
  <div class="line save"><button id="saveReal" class="primary">Сохранить</button><button id="undoReal" class="link">Отменить правки</button></div>
  <p class="muted" id="savedStatus"></p>
- <button class="link" id="clearBook" hidden>Удалить сохранённый портфель</button>
- <div class="note">Здесь хранятся введённые вручную позиции. Сделки брокеру не отправляются. Дату входа укажите по торговой сессии.</div>
+ <button class="link" id="clearBook" hidden>Удалить сценарий</button>
+ <div class="note">Расчёт для трёх валютных контрактов хранится отдельно от журнала. Укажите торговую дату каждой позиции.</div>
 </aside>
 <section class="content">
- <div class="line top"><div><h1>Мой портфель</h1><p class="muted" id="markStamp"></p></div>
+ <div class="line top"><div><h1>Валютные позиции</h1><p class="muted" id="markStamp"></p></div>
  <div class="tabs" id="pricing"><button data-id="fix">По итогам дня</button><button data-id="last">Последняя сделка</button></div></div>
  <div class="line monitorbar">
- <button id="tick" class="primary">Загрузить цены ISS</button>
- <label class="inline"><input id="auto" type="checkbox">Каждые 5 минут</label>
+ <span class="muted">Цены поступают автоматически</span>
+
  <label class="inline"><input id="notify" type="checkbox">Уведомления Windows</label>
  </div>
  <div id="bookMessage" role="status" hidden></div>
@@ -125,6 +167,7 @@
  <p class="note">LAST может поступать с задержкой. Уведомления работают при запущенном приложении для сохранённого состава и зависят от свежести данных. Проверяйте обеспечение у брокера.</p>
 </section>
 </main>
+</div>
 <dialog id="modal">
   <div class="line"><h2 id="modalTitle"></h2><button class="close" aria-label="Закрыть">×</button></div>
   <div id="modalBody"></div>

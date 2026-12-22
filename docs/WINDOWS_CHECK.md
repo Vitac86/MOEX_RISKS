@@ -15,4 +15,6 @@ Use this prompt with a local Codex session in a checkout of this repository if n
 >
 > Save a synthetic open portfolio with distinct entry dates, restart, and compare the daily and LAST marks. Validate the funding cutoff, a missing MR1, mismatched quote dates and offline behavior. With consent on the test machine, test five-minute polling and a native Windows notification. Disable polling and erase the synthetic portfolio via the UI. Do not copy real data into tests.
 >
+> For 0.4.0, use a separate profile. Verify the one-time transfer from the previous currency book into an empty ledger, offline startup, RFUD refresh, reconnect, daily history and search, favorite persistence, an expired code, a missing tick value, partial closes, same-day reversal and revision conflicts between two instances. Compare the displayed market timestamp, last price and margin to the original anonymous ISS response. Confirm there are no manual data download steps.
+>
 > Reproduce any failure with a minimal synthetic regression test, fix the root cause, run tests and rebuild. Summarise what was actually verified in Russian, give the path to the executable and state any unresolved limitation. Leave changes locally for review unless I ask you to push.

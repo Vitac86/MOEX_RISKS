@@ -22,6 +22,7 @@ type feed interface {
 }
 
 type App struct {
+	screen    overviewCache
 	db        *cache.DB
 	source    feed
 	mu        sync.Mutex
@@ -56,6 +57,9 @@ func openApp(dir, seed string) (*App, error) {
 		return nil, err
 	}
 	a := &App{db: db}
+	if err := a.restoreDesk(seed); err != nil {
+		a.initError = "Каталог · " + err.Error()
+	}
 	if seed != "" {
 		info, err := a.Status()
 		if err != nil {

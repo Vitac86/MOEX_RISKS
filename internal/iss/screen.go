@@ -1,0 +1,223 @@
+package iss
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Vitac86/MOEX_RISKS/internal/market"
+)
+
+// URL paths can only be chosen here. No user-provided host or query fragments.
+var routes = map[string]string{
+	"forts": "futures/markets/forts",
+}
+var safeCode = regexp.MustCompile("^[A-Za-z0-9._@+-]{1,100}$")
+
+func validCode(s string) bool { return safeCode.MatchString(s) && s != "." && s != ".." }
+
+func num(r row, k string) *float64 {
+	v, err := strconv.ParseFloat(string(r[k]), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
+}
+func first(r row, names ...string) string {
+	for _, n := range names {
+		if v := r.str(n); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+func sessionDate(s string) string {
+	if len(s) >= 10 && market.Date(s[:10]) {
+		return s[:10]
+	}
+	return ""
+}
+func toListing(segment string, s, m row) market.Instrument {
+	code, board := s.str("SECID"), s.str("BOARDID")
+	l := market.Instrument{Key: segment + "/" + board + "/" + code, Segment: segment, Board: board, Code: code, Name: first(s, "SHORTNAME", "SECNAME", "SECID"),
+		Asset: s.str("ASSETCODE"), Kind: s.str("SECTYPE"), Expiry: sessionDate(first(s, "LASTTRADEDATE", "MATDATE")),
+		Title: s.str("SECNAME"), Step: num(s, "MINSTEP"), Tick: num(s, "STEPPRICE"), Lot: num(s, "LOTVOLUME"),
+		Margin: num(s, "INITIALMARGIN"), IMTime: s.str("IMTIME"), Interest: num(m, "OPENPOSITION"),
+		Volume: num(m, "VOLTODAY"), Funding: num(m, "SWAPRATE"), Stamp: m.str("SYSTIME")}
+	l.Settlement = num(m, "SETTLEPRICE")
+	if l.Settlement != nil && *l.Settlement == 0 {
+		l.Settlement = nil
+	}
+	l.Date = sessionDate(m.str("TRADEDATE"))
+	if l.Date == "" {
+		l.Date = sessionDate(l.Stamp)
+	}
+	if l.Date != "" {
+		if p := num(m, "LAST"); p != nil {
+			l.Price = p
+			l.Basis = "LAST"
+			l.Clock = m.str("TIME")
+
+			if v := num(s, "PREVPRICE"); v != nil && *v > 0 {
+				pct := (*p / *v - 1) * 100
+				l.Change = &pct
+			} else {
+				l.Change = nil
+			}
+		} else if p := num(m, "SETTLEPRICE"); p != nil && *p != 0 {
+			l.Price = p
+			l.Basis = "SETTLEPRICE"
+			l.Clock = m.str("UPDATETIME")
+			l.Change = num(m, "SETTLETOPREVSETTLEPRC")
+		}
+	}
+	return l
+}
+func (c *Client) Screen(ctx context.Context, segment string) (market.Snapshot, error) {
+	var z market.Snapshot
+	route, ok := routes[segment]
+	if !ok {
+		return z, errors.New("неизвестный раздел ISS")
+	}
+	q := url.Values{"iss.meta": {"off"}, "iss.only": {"securities,marketdata,securities.cursor,marketdata.cursor"},
+		"securities.columns": {"SECID,BOARDID,SHORTNAME,SECNAME,ASSETCODE,SECTYPE,LASTTRADEDATE,MINSTEP,STEPPRICE,LOTVOLUME,INITIALMARGIN,IMTIME,PREVPRICE"},
+		"marketdata.columns": {"SECID,BOARDID,TRADEDATE,SYSTIME,TIME,UPDATETIME,LAST,SETTLEPRICE,SETTLETOPREVSETTLEPRC,VOLTODAY,OPENPOSITION,SWAPRATE"}}
+	seen := map[string]bool{}
+	listings := []market.Instrument{}
+	day := ""
+	total := -1
+	for page := 0; page < 200; page++ {
+		q.Set("start", strconv.Itoa(len(listings)))
+		obj, err := c.get(ctx, "engines/"+route+"/securities.json", q)
+		if err != nil {
+			return z, err
+		}
+		sec, err := obj["securities"].rows()
+		if err != nil || len(sec) == 0 {
+			return z, errors.New("ISS не вернула список инструментов")
+		}
+		ticks, err := obj["marketdata"].rows()
+		if err != nil || len(ticks) == 0 {
+			return z, errors.New("ISS не вернула рыночные данные")
+		}
+		md := map[string]row{}
+		for _, t := range ticks {
+			k := t.str("BOARDID") + "/" + t.str("SECID")
+			if md[k] != nil {
+				return z, errors.New("повторная строка marketdata")
+			}
+			md[k] = t
+		}
+		if cur, exists := obj["securities.cursor"]; exists {
+			rows, err := cur.rows()
+			if err != nil || len(rows) != 1 {
+				return z, errors.New("повреждён курсор инструментов")
+			}
+			ix, e := strconv.Atoi(string(rows[0]["INDEX"]))
+			n, f := strconv.Atoi(string(rows[0]["TOTAL"]))
+			if e != nil || f != nil || ix != len(listings) || n < ix+len(sec) || total >= 0 && n != total {
+				return z, errors.New("неполная страница инструментов")
+			}
+			total = n
+		} else if total >= 0 {
+			return z, errors.New("прерван список инструментов")
+		}
+		for _, s := range sec {
+			code, board := s.str("SECID"), s.str("BOARDID")
+			if code == "" || board == "" || strings.Contains(board, "/") {
+				return z, errors.New("нет кода или режима торгов ISS")
+			}
+			item := toListing(segment, s, md[board+"/"+code])
+			if seen[item.Key] {
+				return z, errors.New("повтор инструмента и режима торгов ISS")
+			}
+			seen[item.Key] = true
+
+			listings = append(listings, item)
+		}
+		if total < 0 || total == len(listings) {
+			rfud := listings[:0]
+			day = ""
+			for _, l := range listings {
+				if l.Board == "RFUD" {
+					rfud = append(rfud, l)
+					day = max(day, l.Date)
+				}
+			}
+			listings = rfud
+			if day == "" {
+				return z, errors.New("нет дат рыночных данных")
+			}
+			return market.Snapshot{Segment: segment, Day: day, Received: time.Now().UTC().Format(time.RFC3339), Items: listings}, nil
+		}
+	}
+	return z, errors.New("неполный справочник ISS")
+}
+
+// The optional offline seed contains only unmodified rows of the ISS history block.
+func Archive(data []byte) (market.Snapshot, error) {
+	var obj map[string]table
+	z := market.Snapshot{Segment: "forts", Archive: true}
+	if len(data) > 16<<20 || json.Unmarshal(data, &obj) != nil {
+		return z, errors.New("неверный файл начального снимка")
+	}
+	rr, err := obj["history"].rows()
+	if err != nil || len(rr) == 0 {
+		return z, errors.New("пустой файл снимка")
+	}
+	seen := map[string]bool{}
+	for _, r := range rr {
+		d := r.str("TRADEDATE")
+		if !market.Date(d) || z.Day != "" && d != z.Day || r.str("BOARDID") != "RFUD" || r.str("SECID") == "" {
+			return z, errors.New("неверный режим или дата снимка")
+		}
+		z.Day = d
+		l := toListing("forts", r, r)
+		if seen[l.Key] {
+			return z, errors.New("повтор кода RFUD")
+		}
+		seen[l.Key] = true
+		l.Volume = num(r, "VOLUME")
+		z.Items = append(z.Items, l)
+	}
+	return z, nil
+}
+
+func (c *Client) Series(ctx context.Context, l market.Instrument, from, to string) ([]market.Observation, error) {
+	path, ok := routes[l.Segment]
+	if !ok || !validCode(l.Code) || !validCode(l.Board) || !market.Date(from) || !market.Date(to) || from > to {
+		return nil, errors.New("недопустимые параметры истории")
+	}
+	rr, err := c.pages(ctx, "history/engines/"+path+"/securities/"+l.Code+".json", "history", url.Values{"from": {from}, "till": {to}})
+	if err != nil {
+		return nil, err
+	}
+	out := []market.Observation{}
+	last := ""
+	for _, r := range rr {
+		if r.str("BOARDID") != l.Board {
+			continue
+		}
+		d := r.str("TRADEDATE")
+		if r.str("SECID") != l.Code || !market.Date(d) || d < from || d > to || d <= last {
+			return nil, fmt.Errorf("несогласованная история %s", l.Code)
+		}
+		last = d
+		p := num(r, "SETTLEPRICE")
+		if p != nil && *p == 0 {
+			p = nil
+		}
+		out = append(out, market.Observation{Day: d, Price: p, Volume: num(r, "VOLUME"), Interest: num(r, "OPENPOSITION"), Funding: num(r, "SWAPRATE")})
+	}
+	if len(out) == 0 {
+		return nil, errors.New("в ISS нет истории за период")
+	}
+	return out, nil
+}

@@ -19,6 +19,7 @@ func Open(path string) (*DB, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
  PRAGMA busy_timeout=5000;
+ CREATE TABLE IF NOT EXISTS desk(name TEXT PRIMARY KEY, payload BLOB NOT NULL, version INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS quotes(
   code TEXT NOT NULL, session TEXT NOT NULL, price INTEGER, funding INTEGER,
   PRIMARY KEY(code,session));

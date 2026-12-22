@@ -80,7 +80,7 @@ function renderPositions(){
     row.append(head,fields);dst.append(row);
   });
   $('add').hidden=cfg.positions.length===codes.length;
-  $('loadRates').hidden=cfg.level==='FIX';
+  $('ratesNote').hidden=cfg.level==='FIX';
 }
 function controls(){
   tabs('mode',cfg.mode);tabs('max',cfg.max);tabs('view',view);
@@ -106,7 +106,7 @@ function params(){
 }
 function queue(){
   const id=++requestId;
-  invalidateExtra();
+  invalidateExtra();scheduleRates();
   $('cashLabel').hidden=cfg.mode!=='rub'||!Number.isFinite(cfg.rub)||cfg.rub<1000||cfg.rub>statusInfo.MaxCash/100;
   if(!$('cashLabel').hidden)$('cashLabel').textContent=fmt(cfg.rub)+' ₽';
   $('lots').textContent=fmt(cfg.positions.reduce((s,p)=>s+(p.lots||0),0))+' контр.';
@@ -164,13 +164,13 @@ function render(){
     : '';
   $('foot').textContent=margin+'Частоты рассчитаны по дневным фиксациям. Соседние периоды перекрываются. Требования брокера могут отличаться.';
   let reason='';
-  if(missing.length) reason='Нет истории '+missing.join(', ')+'. Обновите данные через ISS.';
+  if(missing.length) reason='Нет истории '+missing.join(', ')+'. Ожидаем автоматического обновления ISS.';
   else if(!p.Base){
     if(r.Sessions<=need)reason=configUsed.Common?'Недостаточно сессий для единой выборки. Уменьшите максимум графика или отключите единую выборку.':'Для этого срока мало сессий. Сократите срок или расширьте период данных.';
     else {
       if(p.Unfunded)reason='На всех датах с полными данными капитал ниже модельного ГО. Минимальное ГО для входа — '+money(r.MinEntryMargin)+' ₽.'+
         (configUsed.Cash?' Не хватает как минимум '+money(r.MinEntryMargin-configUsed.Cash)+' ₽.':'');
-      if(p.Missing)reason+=(reason?' ':'')+'Есть пропуски в данных портфеля.'+(cfg.level!=='FIX'?' Загрузите ставки за период. Категории доступны в модели с 01.04.2025.':'');
+      if(p.Missing)reason+=(reason?' ':'')+'Есть пропуски в данных портфеля.'+(cfg.level!=='FIX'?' Ставки запрашиваются автоматически. Категории доступны в модели с 01.04.2025.':'');
     }
   }else if(!r.LastComplete||r.LastComplete<r.LastDate){
     reason='Часть последних сессий исключена из-за неполных данных портфеля.';
@@ -366,6 +366,7 @@ async function journal(e){
   }catch(err){modal('Журнал недоступен',el('p',explain(err)))}
 }
 function help(){
+  if(area!=='research'){deskHelp();return}
   modal('Как читать расчёт',
     el('h3','Что показывает кривая'),
     el('p','Каждая точка отвечает на вопрос, у какой доли входов за первые N торговых дней хотя бы раз не хватало средств. Синяя линия показывает нехватку полного модельного ГО, оранжевая — половины ГО. Нарушение на третий день учитывается и на сроке 15 дней, даже если на четвёртый день средства восстановились.'),
@@ -393,45 +394,44 @@ function sources(){
   const tbl=el('table');
   table(tbl,['Контракт','Начало','Последняя дата','Сессии','Неполные строки'],
     statusInfo.Quotes.map(q=>[q.Code,date(q.First),date(q.Last),q.Count,q.Gaps]));
-  const actions=el('div',undefined,'actions');
-  for(const [kind,name] of [['reload','Перезагрузить историю'],['rates','Догрузить ставки за период']]){
-    const b=el('button',name);b.disabled=busy;b.onclick=()=>{$('modal').close();sync(kind)};actions.append(b);
-  }
-  modal('Данные MOEX ISS',el('p','Источник — iss.moex.com, RFUD. Загружаются опубликованные дневные итоги по вчерашнюю дату в Москве включительно ('+date(statusInfo.Until)+'). При запуске перепроверяются последние десять календарных дней и новые даты.'),
-    tbl,el('p','История MR1 по категориям · '+fmt(statusInfo.Rates)+' дат в базе. Для выбранного периода ставки запрашиваются максимум за три даты параллельно, начиная с последних дат. Полностью загруженные сессии пропускаются. Первую загрузку запустите вручную. Она может занять несколько минут. Затем при выбранной категории будут догружаться новые ставки за последние 10 дней. Загрузку можно остановить и продолжить.'),
-    el('p','Дата вверху соответствует последней полной строке текущего расчёта. Неполные строки в таблице — записи без цены или фандинга. Портфель и загруженные данные хранятся на компьютере.','note'),actions);
+  modal('Источники и обновление',sourceStatus(),el('h3','Дневные данные валютной модели'),tbl,
+   hint('Ставки ISS · '+fmt(statusInfo.Rates)+' дат в базе. При выборе категории недостающие ставки запрашиваются автоматически. История загружается по вчерашнее число по Москве. Финансовая информация хранится локально.'));
 }
 function notice(text,kind=''){
   $('notice').className=kind;
   $('notice').textContent=text;
   $('notice').hidden=!text;
 }
+let rateTimer,rateRequest='',queuedRates=false;
+function scheduleRates(){
+ clearTimeout(rateTimer);
+ if(cfg.level==='FIX')return;
+ rateTimer=setTimeout(()=>{
+   const k=[cfg.level,cfg.from,cfg.to,statusInfo.Until].join('|');
+   if(k===rateRequest)return;
+   if(busy){queuedRates=true;return}
+   rateRequest=k;sync('rates');
+ },640);
+}
 async function sync(kind){
-  if(busy)return;
-  busy=true;
-  $('refresh').classList.add('busy');$('refresh').querySelector('span').textContent='Остановить';
-  $('loadRates').disabled=true;
-  notice('Подключение к MOEX ISS…','progress');
-  const from=cfg.from,to=cfg.to;
-  progressTimer=setInterval(async()=>{
-    try{const msg=await api.Progress();if(busy&&msg)notice(msg,'progress')}catch{}
-  },500);
-  try{
-    const msg=kind==='bookRates'
-      ?await api.Sync('rates',statusInfo.Quotes.map(q=>q.Last).sort().at(-1)||statusInfo.Until,'')
-      :await api.Sync(kind,from,to);
-    if((kind==='quotes'||kind==='reload')&&(needsRates()||cfg.level!=='FIX'&&statusInfo.Rates)){
-      await api.Sync('recent',needsRates()?'':from,needsRates()?'':to);
-    }
-    notice(msg,'ok');
-    setTimeout(()=>{if($('notice').className==='ok'&&!busy)notice('')},4000);
-  }catch(err){
-    notice('Обновление не завершено. Показаны сохранённые данные. '+explain(err));
-  }finally{
-    clearInterval(progressTimer);busy=false;$('loadRates').disabled=false;
-    $('refresh').classList.remove('busy');$('refresh').querySelector('span').textContent='Обновить';
-    try{statusInfo=await api.Status();queue();refreshBookAfterSync()}catch(err){notice(explain(err))}
-  }
+ if(busy)return;
+ busy=true;
+ const {from,to}=cfg;
+ notice('Обновление дневных данных ISS…','progress');
+ progressTimer=setInterval(async()=>{
+  try{const msg=await api.Progress();if(busy&&msg)notice(msg,'progress')}catch{}
+ },700);
+ try{
+  if(kind==='quotes')await api.Sync(kind,'','');
+  else await api.Sync('rates',from,to);
+  if(kind==='quotes'&&needsRates())await api.Sync('recent','','');
+  notice('');
+ }catch(e){notice('Дневные данные · '+explain(e)+'. Повторим автоматически.')}
+ finally{
+  clearInterval(progressTimer);busy=false;
+  try{statusInfo=await api.Status();queue();refreshBookAfterSync();if(kind==='quotes')await revalue()}catch(e){notice(explain(e))}
+  if(queuedRates){queuedRates=false;scheduleRates()}
+ }
 }
 async function boot(){
   api=window.go?.main?.App;
@@ -439,9 +439,9 @@ async function boot(){
   statusInfo=await api.Status();
   $('help').onclick=help;$('data').onclick=sources;
   $('modal').querySelector('.close').onclick=()=>$('modal').close();
-  $('refresh').onclick=()=>busy?api.Cancel():sync('quotes');
+
   initTools();
-  $('loadRates').onclick=()=>sync('rates');
+
   $('reset').onclick=()=>{cfg=initial();orders=defaultOrders();view='year';$('filter').value='all';controls()};
   tabHandler('mode',value=>{cfg.mode=value;controls()});
   tabHandler('max',value=>{cfg.max=+value;cfg.horizon=Math.min(cfg.horizon,cfg.max);controls()});
@@ -470,7 +470,8 @@ async function boot(){
   $('next').onclick=()=>{page++;renderTable()};
   new ResizeObserver(plot).observe($('chart'));
   controls();
-  if(statusInfo.Warning)notice(statusInfo.Warning);
-  else await sync('quotes');
+  await initDesk();
+  sync('quotes');
+  setInterval(()=>{if(!busy){rateRequest='';sync('quotes')}},30*60000);
 }
-window.addEventListener('load',()=>boot().catch(err=>notice(explain(err))));
+window.addEventListener('load',()=>boot().catch(err=>{$('syncAlert').hidden=false;$('syncAlert').textContent=explain(err)}));

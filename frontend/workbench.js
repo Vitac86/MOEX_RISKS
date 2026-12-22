@@ -281,7 +281,7 @@ function stressPanel(container,book,quotes,initial){
 async function showStress(){
  const id=extraId,book={Config:configUsed,Open:[]};
  const dst=$('extra'),area=el('div');
- dst.append(hint('Условный вход по последним дневным ценам выбранного периода. Открытые сделки можно проверить во вкладке «Мой портфель».'),area);
+ dst.append(hint('Условный вход по последним дневным ценам выбранного периода. Открытые сделки можно проверить во вкладке «Валютные позиции».'),area);
  try{
   const z=await api.Value(book,[],[]);
   if(id===extraId)stressPanel(area,book,[],z);
@@ -310,11 +310,11 @@ function initBook(){
  try{
   const v=JSON.parse(localStorage.getItem(bookKey));
   if(v?.legs?.length&&v.legs.every(p=>codes.includes(p.code))){prepareBook(v);savedBook=v}
-  $('auto').checked=!!savedBook&&localStorage.getItem(bookKey+'-auto')==='1';
+
   $('notify').checked=localStorage.getItem(bookKey+'-notify')==='1';
  }catch{}
  draft=savedBook?structuredClone(savedBook):snapshotFromModel();
- if($('auto').checked)pricing='last';
+ pricing='last';
  $('realLevel').replaceChildren(...Array.from($('level').options,x=>new Option(x.text,x.value)));
  $('realLevel').onchange=e=>{draft.level=e.target.value;changeBook();drawBook()};
  $('realCash').oninput=e=>{draft.cash=e.target.valueAsNumber;changeBook()};
@@ -323,13 +323,13 @@ function initBook(){
   if(code){draft.legs.push({code,dir:1,lots:1,rate:defaults[code],price:null,date:''});changeBook();drawBook()}
  };
  $('copyBook').onclick=()=>{draft=snapshotFromModel();changeBook();drawBook()};
- $('clearBook').onclick=()=>modal('Удалить сохранённый портфель?',
+ $('clearBook').onclick=()=>modal('Удалить валютный сценарий?',
   hint('Позиции и параметры уведомлений будут удалены с этого компьютера. История котировок, ставки и настройки модели сохранятся.'),
-  line(button('Отмена',()=>$('modal').close()),button('Удалить портфель',()=>{
+  line(button('Отмена',()=>$('modal').close()),button('Удалить сценарий',()=>{
    try{
     for(const suffix of ['-auto','-notify',''])localStorage.removeItem(bookKey+suffix);
     markVersion++;savedBook=null;draft=snapshotFromModel();dirty=false;notified=0;pricing='fix';
-    $('auto').checked=$('notify').checked=false;$('warning').hidden=true;
+    $('notify').checked=false;$('warning').hidden=true;
     $('modal').close();drawBook();renderBook();
    }catch(e){$('modal').close();bookMsg(explain(e))}
   },'primary')));
@@ -342,29 +342,17 @@ function initBook(){
   }catch(e){bookMsg(explain(e))}
  };
  tabHandler('pricing',id=>{pricing=id;renderBook()});
- $('tick').onclick=()=>{pricing='last';renderBook()};
+
  $('notify').onchange=()=>{try{localStorage.setItem(bookKey+'-notify',$('notify').checked?'1':'0')}catch{}notified=0};
- $('auto').onchange=()=>{
-  if(!savedBook||dirty){$('auto').checked=false;bookMsg('Сначала сохраните состав портфеля.');return}
-  try{localStorage.setItem(bookKey+'-auto',$('auto').checked?'1':'0')}catch{}
-  if($('auto').checked){pricing='last';renderBook()}
- };
- setInterval(()=>{
-  if(!busy&&savedBook&&!dirty&&$('auto').checked&&!$('tick').disabled){
-   pricing='last';
-   // Once the Moscow date changes, fetch daily bars before the next LAST.
-   const through=new Date(Date.now()+(3-24)*3600000).toISOString().slice(0,10);
-   if(statusInfo.Until<through)sync('quotes');else renderBook();
-  }
- },300000);
+ setInterval(()=>{if(!busy&&savedBook&&!dirty&&(section==='book'&&area==='research'||$('notify').checked))renderBook()},300000);
  drawBook();
 }
 function bookMsg(msg){$('bookMessage').textContent=msg;$('bookMessage').hidden=!msg}
 function changeBook(){
- dirty=true;markVersion++;$('valuation').replaceChildren();$('tick').disabled=false;
+ dirty=true;markVersion++;$('valuation').replaceChildren();
  $('warning').hidden=true;
  $('markStamp').textContent='Редактирование';$('savedStatus').textContent='Изменения не сохранены';
- $('undoReal').disabled=false;bookMsg('Сохраните изменения для пересчёта. Автообновление приостановлено.');
+ $('undoReal').disabled=false;bookMsg('Сохраните изменения для пересчёта сценария.');
 }
 function drawBook(){
  $('clearBook').hidden=!savedBook;
@@ -389,16 +377,16 @@ function drawBook(){
  });
 }
 function refreshBookAfterSync(){
- if(section==='book'||savedBook&&$('auto').checked)renderBook()
+ if(section==='book'&&area==='research'||savedBook&&$('notify').checked)renderBook()
 }
 async function renderBook(){
  if(dirty)return;
  const dst=$('valuation'),token=++markVersion;
- tabs('pricing',pricing);bookMsg('');dst.replaceChildren();$('tick').disabled=false;
+ tabs('pricing',pricing);bookMsg('');dst.replaceChildren();
  if(!savedBook){$('markStamp').textContent='Нет сохранённых позиций';dst.append(block(title('Добавьте первую позицию'),hint('Заполните цену и дату входа, количество и общий капитал слева. «Из модели» копирует инструменты и направления. Для проверки дневных итогов нужны загруженные сессии с даты открытия.')));return}
  const live=pricing==='last';
  $('markStamp').textContent=live?'Запрашиваем LAST и дату сделки…':'Пересчёт по сохранённой истории…';
- $('tick').disabled=true;
+
  try{
   const book=prepareBook(savedBook);
   const quotes=live?await api.Latest(savedBook.legs.map(l=>l.code),savedBook.level):[];
@@ -420,7 +408,7 @@ async function renderBook(){
   toggle.ontoggle=()=>{if(toggle.open&&!area.childElementCount)stressPanel(area,book,quotes,z)};
   dst.append(toggle);
   const level=a.NPR2<0?2:a.NPR1<0?1:0;
-  $('warning').textContent=level?'Мой портфель · '+date(z.Date)+' · расчётный НПР'+level+' ниже нуля. Проверьте счёт у брокера.':'';
+  $('warning').textContent=level?'Валютный сценарий · '+date(z.Date)+' · расчётный НПР'+level+' ниже нуля. Проверьте счёт у брокера.':'';
   $('warning').hidden=!level;
   if($('notify').checked&&level>notified)api.Alert(level).catch(()=>bookMsg('Windows не приняла уведомление. Проверьте предупреждение в приложении.'));
   notified=level;
@@ -428,8 +416,8 @@ async function renderBook(){
   if(token!==markVersion)return;
   $('markStamp').textContent='Оценка недоступна';
   bookMsg(explain(e)+(live?' Можно выбрать «По итогам дня» для отдельной оценки.':' Проверьте наличие истории и ставок.'));
-  $('warning').hidden=!$('auto').checked;
-  $('warning').textContent='Мой портфель · не удалось обновить оценку. Проверьте данные.';
-  if(savedBook.level!=='FIX')dst.append(button('Загрузить ставки последнего дня',()=>sync('bookRates'),'link'));
- }finally{if(token===markVersion)$('tick').disabled=false}
+  $('warning').hidden=!$('notify').checked;
+  $('warning').textContent='Валютный сценарий · не удалось обновить оценку. Проверьте данные.';
+
+ }
 }

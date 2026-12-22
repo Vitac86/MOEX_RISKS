@@ -39,7 +39,7 @@ func run() error {
 		return err
 	}
 	return wails.Run(&options.App{
-		Title: "MOEX Risks · Риск портфеля", Width: 1400, Height: 930, MinWidth: 960, MinHeight: 690,
+		Title: "MOEX Risks · Фьючерсы", Width: 1400, Height: 930, MinWidth: 960, MinHeight: 690,
 		AssetServer: &assetserver.Options{Assets: assets},
 		Bind:        []interface{}{app},
 		OnStartup: func(ctx context.Context) {
