@@ -19,10 +19,13 @@ type Holding struct {
 	OpenRub, ClosedRub, Margin *float64
 }
 type Inventory struct {
+	ArchivedTicks                 []string
 	Carry                         []Accrual
 	Rows                          []Holding
 	OpenCount, Marked, WithMargin int
 	Move, Closed, Margin          *float64
+	Equity, NPR1, NPR2            *float64
+	Issue                         string
 }
 
 const prefix = "forts/RFUD/"
@@ -100,11 +103,27 @@ func MarkLedger(r market.Register, day string, s market.Snapshot) (Inventory, er
 	for _, ins := range s.Items {
 		lookup[ins.Key] = ins
 	}
+	firstTrade := map[string]string{}
+	for _, o := range r.Operations {
+		if d := firstTrade[o.Key]; d == "" || o.Day < d {
+			firstTrade[o.Key] = o.Day
+		}
+	}
 	var open, closed, margin float64
 	closedOK := true
 	for i := range rows {
 		h := &rows[i]
 		l, found := lookup[h.Key]
+		// An exchange code can be reused by a later series. Never translate
+		// old closed points using the new contract's tick.
+		if found && (firstTrade[h.Key] < l.FirstDay || l.Expiry != "" && h.LastDay > l.Expiry) {
+			h.Issue = "Дата сделки за пределами срока обращения серии"
+			closedOK = false
+			if h.Lots != 0 {
+				out.OpenCount++
+			}
+			continue
+		}
 		tickOK := found && l.Step != nil && *l.Step > 0 && l.Tick != nil && *l.Tick > 0
 		if h.ClosedPoints == 0 {
 			h.ClosedRub = amount(0)
@@ -163,64 +182,198 @@ func MarkLedger(r market.Register, day string, s market.Snapshot) (Inventory, er
 	return out, nil
 }
 
-// CurrencyCarry accrues SWAPRATE against the quantity brought into each
-// session. An order on that session affects only following funding days.
+// Accrual shows amounts in rubles with the sign of their contribution to
+// equity. A nil pointer means unavailable, independently for each component.
+type Accrual struct {
+	Code, Until, Issue       string
+	Contribution, Adjustment *float64
+}
+
+// CurrencyCarry retains the historic API, now for every identified perpetual.
+// Apply today's charges before changing lots, including the day of a close.
+// No extra quantity multiplier is needed: dataset amounts are per contract.
 func CurrencyCarry(r market.Register, d market.Data, asOf string) []Accrual {
-	var result []Accrual
-	bars := map[string]map[string]market.Bar{}
+	changes := map[string]map[string]int64{}
+	var codes []string
+	for _, o := range r.Operations {
+		code := strings.TrimPrefix(o.Key, prefix)
+		if !d.Specs[code].Perpetual && market.Assets[code] == "" {
+			continue
+		}
+		if changes[code] == nil {
+			codes = append(codes, code)
+			changes[code] = map[string]int64{}
+		}
+		if o.Day <= asOf {
+			changes[code][o.Day] += int64(o.Lots)
+		}
+	}
+	bars := byDate{}
 	var dates []string
 	for _, b := range d.Bars {
-		if b.Date > asOf {
+		if changes[b.Code] == nil || b.Date > asOf {
 			continue
 		}
 		if bars[b.Date] == nil {
 			bars[b.Date] = map[string]market.Bar{}
 			dates = append(dates, b.Date)
 		}
-		bars[b.Date][b.Code] = b
+		if _, dup := bars[b.Date][b.Code]; dup {
+			bars[b.Date][b.Code] = market.Bar{} // a duplicate is not a usable observation
+		} else {
+			bars[b.Date][b.Code] = b
+		}
 	}
 	sort.Strings(dates)
-	for _, code := range market.Codes {
-		changes := map[string]int{}
-		for _, o := range r.Operations {
-			if o.Key == prefix+code {
-				changes[o.Day] += o.Lots
-			}
-		}
-		if len(changes) == 0 {
-			continue
-		}
-		a := Accrual{Code: code}
-		if len(dates) > 0 {
-			a.Until = dates[len(dates)-1]
-			ok := true
-			for day := range changes {
-				if day <= a.Until && bars[day][code].Price == nil {
-					ok = false
-				}
-			}
-			var lots, total int64
-			for _, day := range dates {
-				if lots != 0 {
-					rate := bars[day][code].Funding
-					if rate == nil || *rate > 100000000 || *rate < -100000000 {
-						ok = false
-						break
-					}
-					total -= lots * *rate
-				}
-				lots += int64(changes[day])
-			}
-			if ok {
-				a.Contribution = amount(float64(total) / 100)
-			}
-		}
-		result = append(result, a)
+	result := make([]Accrual, 0, len(codes))
+	for _, code := range codes {
+		result = append(result, accrue(code, asOf, dates, bars, changes[code], d.Adjustments[code]))
 	}
 	return result
 }
 
-type Accrual struct {
-	Code, Until  string
-	Contribution *float64
+func accrue(code, asOf string, dates []string, bars byDate, changes, adjustments map[string]int64) Accrual {
+	a := Accrual{Code: code}
+	if !market.Date(asOf) {
+		a.Issue = "Нет даты расчёта начислений"
+		return a
+	}
+	if len(dates) > 0 {
+		a.Until = dates[len(dates)-1]
+	}
+	var absent string
+	for day := range changes {
+		if bars[day][code].Price == nil && (absent == "" || day < absent) {
+			absent = day
+		}
+	}
+	if absent != "" {
+		a.Issue = "Нет сессии сделки " + absent
+		return a
+	}
+	var lots, charge, dividend int64
+	costOK, adjOK := true, true
+	for _, day := range dates {
+		if lots != 0 {
+			f := bars[day][code].Funding
+			if f == nil || !fitsProduct(*f, lots) {
+				costOK = false
+			} else if costOK {
+				charge -= *f * lots
+				costOK = within(charge)
+			}
+			if adjustments != nil && adjOK {
+				v, ok := adjustments[day]
+				if !ok || !fitsProduct(v, lots) {
+					adjOK = false
+				} else {
+					dividend += v * lots
+					adjOK = within(dividend)
+				}
+			}
+			if a.Issue == "" {
+				if !costOK {
+					a.Issue = "Нет корректного фандинга за " + day
+				} else if !adjOK {
+					a.Issue = "Нет дивидендной поправки за " + day
+				}
+			}
+		}
+		lots += changes[day]
+		if lots < -MaxLots || lots > MaxLots {
+			a.Issue = "Недопустимый объём"
+			return a
+		}
+	}
+	if lots != 0 && a.Until < asOf {
+		a.Issue = "История начислений не доведена до " + asOf
+		return a
+	}
+	if costOK {
+		a.Contribution = amount(float64(charge) / 100)
+	}
+	if adjOK {
+		a.Adjustment = amount(float64(dividend) / 100)
+	}
+	return a
+}
+
+// EnrichInventory adds an indicative account to a freshly marked ledger.
+// It cannot infer missing carry, an expired contract or the broker's margin
+// offsets. Prices for all active legs must refer to the same trading day.
+func EnrichInventory(out *Inventory, r market.Register, d market.Data, asOf string, snap market.Snapshot) {
+	out.Equity, out.NPR1, out.NPR2, out.Issue = nil, nil, nil, ""
+	out.Carry = CurrencyCarry(r, d, min(asOf, snap.Day))
+	if len(out.Rows) == 0 {
+		return
+	}
+	if !(r.Cash > 0) {
+		out.Issue = "Укажите внесённую сумму"
+		return
+	}
+	if snap.Archive || !market.Date(snap.Day) {
+		out.Issue = "Для оценки нужен текущий снимок ISS"
+		return
+	}
+	byKey := map[string]market.Instrument{}
+	for _, l := range snap.Items {
+		if _, ok := byKey[l.Key]; ok {
+			out.Issue = "Повтор серии в снимке ISS"
+			return
+		}
+		byKey[l.Key] = l
+	}
+	for _, h := range out.Rows {
+		l, ok := byKey[h.Key]
+		if !ok || l.Code != h.Code {
+			out.Issue = h.Code + " · нет серии в каталоге ISS"
+			return
+		}
+		s, err := market.Contract(l)
+		if err != nil {
+			out.Issue = h.Code + " · " + err.Error()
+			return
+		}
+		if s.Perpetual && !d.Specs[h.Code].Perpetual && market.Assets[h.Code] == "" {
+			out.Issue = h.Code + " · нет данных для начислений"
+			return
+		}
+		if h.LastDay > snap.Day || h.Lots != 0 && l.Date != snap.Day {
+			out.Issue = h.Code + " · даты сделок и котировок не согласованы"
+			return
+		}
+		if h.Issue != "" {
+			out.Issue = h.Code + " · " + h.Issue
+			return
+		}
+	}
+	if out.Move == nil || out.Closed == nil || out.Margin == nil {
+		out.Issue = "Недостаточно данных о ценах или ГО"
+		return
+	}
+	if len(out.Carry) > 0 && !market.Date(asOf) {
+		out.Issue = "Неизвестна дата начислений"
+		return
+	}
+	cents := func(x float64) int64 { return int64(math.Round(x * 100)) }
+	equity := cents(r.Cash) + cents(*out.Move) + cents(*out.Closed)
+	for _, a := range out.Carry {
+		if a.Contribution == nil || a.Adjustment == nil {
+			out.Issue = a.Code + " · " + a.Issue
+			return
+		}
+		equity += cents(*a.Contribution) + cents(*a.Adjustment)
+		if !within(equity) {
+			out.Issue = errRange.Error()
+			return
+		}
+	}
+	im := cents(*out.Margin)
+	if !within(im) || !within(equity) || !within(equity-im) {
+		out.Issue = errRange.Error()
+		return
+	}
+	// Do not round half a kopeck to zero at the violation boundary.
+	v, n1, n2 := float64(equity)/100, float64(equity-im)/100, float64(2*equity-im)/200
+	out.Equity, out.NPR1, out.NPR2 = &v, &n1, &n2
 }

@@ -31,7 +31,7 @@ var Assets = map[string]string{"USDRUBF": "USDRUBTOM", "EURRUBF": "EURRUBTOM", "
 
 func Date(s string) bool { _, err := time.Parse(time.DateOnly, s); return err == nil }
 
-// Bar uses kopecks per 1000-unit contract. SWAPRATE > 0 costs the long.
+// Bar uses kopecks per contract, independent of the quoted units. SWAPRATE > 0 costs the long.
 // Nil means missing, including when a session exists but a field is null.
 type Bar struct {
 	Date, Code     string
@@ -49,13 +49,27 @@ func (r Rate) Usable() bool {
 		(r.Date < CategoryStart && r.Level == BaseLevel || r.Date >= CategoryStart && Category(r.Level))
 }
 
+// Spec is a validated RFUD pricing scenario. Scale is kopecks per quoted point.
+type Spec struct {
+	Code, Asset, Expiry, FirstDay string
+	Scale                         float64
+	Perpetual                     bool
+	FundingScale                  float64
+	SourceDay, Note               string
+	SuggestedPPM                  int64
+}
 type Data struct {
-	Bars  []Bar
-	Rates []Rate
+	Specs       map[string]Spec
+	Moves       map[string]map[string]int64
+	Factors     map[string]map[string]float64
+	Adjustments map[string]map[string]int64
+	Bars        []Bar
+	Rates       []Rate
 }
 
 // Quote is indicative only. Never write intraday observations into daily bars.
 type Quote struct {
 	Code, Date, TradeTime, Stamp string
+	Scale                        float64
 	Price, PPM                   int64
 }

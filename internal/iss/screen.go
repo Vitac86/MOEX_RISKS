@@ -46,7 +46,7 @@ func sessionDate(s string) string {
 func toListing(segment string, s, m row) market.Instrument {
 	code, board := s.str("SECID"), s.str("BOARDID")
 	l := market.Instrument{Key: segment + "/" + board + "/" + code, Segment: segment, Board: board, Code: code, Name: first(s, "SHORTNAME", "SECNAME", "SECID"),
-		Asset: s.str("ASSETCODE"), Kind: s.str("SECTYPE"), Expiry: sessionDate(first(s, "LASTTRADEDATE", "MATDATE")),
+		Asset: s.str("ASSETCODE"), FirstDay: sessionDate(s.str("FRSTTRADE")), Kind: s.str("SECTYPE"), Expiry: sessionDate(first(s, "LASTTRADEDATE", "MATDATE")),
 		Title: s.str("SECNAME"), Step: num(s, "MINSTEP"), Tick: num(s, "STEPPRICE"), Lot: num(s, "LOTVOLUME"),
 		Margin: num(s, "INITIALMARGIN"), IMTime: s.str("IMTIME"), Interest: num(m, "OPENPOSITION"),
 		Volume: num(m, "VOLTODAY"), Funding: num(m, "SWAPRATE"), Stamp: m.str("SYSTIME")}
@@ -128,7 +128,7 @@ func (c *Client) Screen(ctx context.Context, segment string) (market.Snapshot, e
 		return z, errors.New("неизвестный раздел ISS")
 	}
 	q := url.Values{"iss.meta": {"off"}, "iss.only": {"securities,marketdata,securities.cursor,marketdata.cursor"},
-		"securities.columns": {"SECID,BOARDID,SHORTNAME,SECNAME,ASSETCODE,SECTYPE,LASTTRADEDATE,MINSTEP,STEPPRICE,LOTVOLUME,INITIALMARGIN,IMTIME,PREVPRICE"},
+		"securities.columns": {"SECID,BOARDID,SHORTNAME,SECNAME,ASSETCODE,SECTYPE,FRSTTRADE,LASTTRADEDATE,MINSTEP,STEPPRICE,LOTVOLUME,INITIALMARGIN,IMTIME,PREVPRICE"},
 		"marketdata.columns": {"SECID,BOARDID,TRADEDATE,SYSTIME,TIME,UPDATETIME,LAST,SETTLEPRICE,SETTLETOPREVSETTLEPRC,VOLTODAY,OPENPOSITION,SWAPRATE"}}
 	path := "engines/" + route + "/securities.json"
 	q.Set("start", "0")
@@ -222,7 +222,7 @@ func (c *Client) Series(ctx context.Context, l market.Instrument, from, to strin
 			continue
 		}
 		d := r.str("TRADEDATE")
-		if r.str("SECID") != l.Code || !market.Date(d) || d < from || d > to || d <= last {
+		if (l.Asset != "" && r.str("ASSETCODE") != l.Asset) || r.str("SECID") != l.Code || !market.Date(d) || d < from || d > to || d <= last {
 			return nil, fmt.Errorf("несогласованная история %s", l.Code)
 		}
 		last = d
@@ -230,7 +230,7 @@ func (c *Client) Series(ctx context.Context, l market.Instrument, from, to strin
 		if p != nil && *p == 0 {
 			p = nil
 		}
-		out = append(out, market.Observation{Day: d, Price: p, Volume: num(r, "VOLUME"), Interest: num(r, "OPENPOSITION"), Funding: num(r, "SWAPRATE")})
+		out = append(out, market.Observation{Day: d, OpenValue: num(r, "OPENPOSITIONVALUE"), DailyStep: num(r, "MINSTEP"), DailyTick: num(r, "STEPPRICE"), DailyLot: num(r, "LOTVOLUME"), Price: p, Volume: num(r, "VOLUME"), Interest: num(r, "OPENPOSITION"), Funding: num(r, "SWAPRATE")})
 	}
 	if len(out) == 0 {
 		return nil, errors.New("в ISS нет истории за период")

@@ -140,7 +140,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) (map[string
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MOEXRisks/0.5.0")
+		req.Header.Set("User-Agent", "MOEXRisks/0.6.0")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err
@@ -255,17 +255,21 @@ func bars(rows []row, code, from, to string) ([]market.Bar, error) {
 }
 
 // ErrNoRates distinguishes a valid empty response from a failed request.
-var ErrNoRates = errors.New("нет валютных ставок ISS")
+var ErrNoRates = errors.New("нет ставок ISS")
 
 func (c *Client) Rates(ctx context.Context, date string) ([]market.Rate, error) {
 	if !market.Date(date) || date < market.First {
 		return nil, fmt.Errorf("дата вне периода модели")
 	}
-	block := "rclimits"
+	block, columns := "rclimits", "tradedate,assetcode,level,mr1,updatetime"
 	if date < market.CategoryStart {
-		block = "limits"
+		block, columns = "limits", "tradedate,assetcode,mr1,updatetime"
 	}
-	rr, err := c.pages(ctx, "rms/engines/futures/objects/"+block+".json", block, url.Values{"date": {date}})
+	// A single paged response covers all ASSETCODEs, including contracts not
+	// selected yet. Keep the cursor and omit the unused text and higher tiers.
+	rr, err := c.pages(ctx, "rms/engines/futures/objects/"+block+".json", block, url.Values{
+		"date": {date}, "iss.only": {block + "," + block + ".cursor"}, block + ".columns": {columns},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -273,39 +277,41 @@ func (c *Client) Rates(ctx context.Context, date string) ([]market.Rate, error) 
 }
 
 func parseRates(rr []row, date, block string) ([]market.Rate, error) {
-	keep := map[string]bool{}
-	for _, asset := range market.Assets {
-		keep[asset] = true
-	}
-	var out []market.Rate
-	seen := map[[3]string]bool{}
+	out := make([]market.Rate, 0, len(rr))
+	seen := make(map[[3]string]bool, len(rr))
 	missing := map[[2]string]bool{}
+	damaged := false
 	for _, r := range rr {
+		// Incorrect dates, duplicated rows and broken schemas can indicate a
+		// pagination error. They must never set the daily coverage marker.
 		if r.str("TRADEDATE") != date {
 			return nil, fmt.Errorf("ISS вернул ставки за другую дату")
 		}
+		if r["MR1"] == nil || r["ASSETCODE"] == nil || r["UPDATETIME"] == nil ||
+			(block == "limits") != (r["LEVEL"] == nil) {
+			return nil, fmt.Errorf("неполный или неожиданный набор полей %s", block)
+		}
 		a, l, ts := r.str("ASSETCODE"), r.str("LEVEL"), r.str("UPDATETIME")
-		if !keep[a] {
+		if block == "limits" {
+			l = market.BaseLevel
+		}
+		if strings.TrimSpace(a) == "" || block != "limits" && !market.Category(l) {
+			damaged = true
 			continue
 		}
-		if block == "limits" {
-			if _, exists := r["LEVEL"]; exists {
-				return nil, fmt.Errorf("неожиданное поле LEVEL в limits")
-			}
-			l = market.BaseLevel
-		} else if !market.Category(l) {
-			return nil, fmt.Errorf("неизвестная категория ISS для %s", a)
-		}
 		key := [3]string{a, l, ts}
-		ppm, scaleErr := r.scaled("MR1", 1000000)
-		_, stampErr := time.Parse(time.DateTime, ts)
-		if stampErr != nil || scaleErr != nil || seen[key] || ppm != nil && (*ppm <= 0 || *ppm > 5000000) {
-			return nil, fmt.Errorf("ошибка ставки %s %s за %s", a, l, date)
+		if seen[key] {
+			return nil, fmt.Errorf("повтор ставки %s %s за %s", a, l, date)
 		}
 		seen[key] = true
-		if ppm == nil {
-			// Don't treat a null update as permission to use an earlier value.
-			if ts <= date+" 23:59:59" {
+		ppm, scaleErr := r.scaled("MR1", 1000000)
+		_, stampErr := time.Parse(time.DateTime, ts)
+		invalid := stampErr != nil || scaleErr != nil || ppm != nil && (*ppm <= 0 || *ppm > 5000000)
+		if invalid || ppm == nil {
+			// Quarantine this pair instead of falling back to an earlier
+			// update or discarding other assets from the same response.
+			damaged = damaged || invalid
+			if stampErr != nil || ts <= date+" 23:59:59" {
 				missing[[2]string{a, l}] = true
 			}
 			continue
@@ -316,6 +322,9 @@ func parseRates(rr []row, date, block string) ([]market.Rate, error) {
 		out = slices.DeleteFunc(out, func(r market.Rate) bool { return missing[[2]string{r.Asset, r.Level}] })
 	}
 	if len(out) == 0 {
+		if damaged {
+			return nil, fmt.Errorf("повреждены ставки ISS за %s", date)
+		}
 		return nil, fmt.Errorf("%w за %s", ErrNoRates, date)
 	}
 	return out, nil

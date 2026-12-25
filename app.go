@@ -33,8 +33,8 @@ type App struct {
 }
 
 type Coverage struct {
-	Code, First, Last string
-	Count, Gaps       int
+	Code, First, Last                   string
+	Count, Gaps, FactorGaps, AdjustGaps int
 }
 type Status struct {
 	Quotes           []Coverage
@@ -112,23 +112,48 @@ func (a *App) Status() (Status, error) {
 		}
 		s.Quotes = append(s.Quotes, info)
 	}
-	unique := map[string]bool{}
-	for _, r := range data.Rates {
-		if !r.Usable() || unique[r.Date] {
+	known, err := a.known()
+	if err != nil {
+		return s, err
+	}
+	for code, l := range known {
+		sp, e := market.Contract(l)
+		if e != nil {
 			continue
 		}
-		unique[r.Date] = true
-		if r.Level == market.BaseLevel {
-			s.BaseRates++
-		} else {
-			s.Rates++
+		h, e := a.series(sp)
+		if e != nil {
+			return s, e
 		}
+		row := Coverage{Code: code, Count: len(h.Rows)}
+		for _, x := range h.Rows {
+			if row.First == "" {
+				row.First = x.Day
+			}
+			row.Last = x.Day
+			if x.Price == nil || sp.Perpetual && x.Funding == nil {
+				row.Gaps++
+			}
+			if x.Factor() == 0 {
+				row.FactorGaps++
+			}
+			if sp.Note != "" {
+				if _, ok := h.Dividends[x.Day]; !ok {
+					row.AdjustGaps++
+				}
+			}
+		}
+		s.Quotes = append(s.Quotes, row)
+	}
+	s.BaseRates, s.Rates, err = a.db.RateCounts()
+	if err != nil {
+		return s, err
 	}
 	return s, nil
 }
 
 func (a *App) Calculate(c engine.Config, detail string) (engine.Result, error) {
-	data, err := a.db.Read()
+	data, err := a.researchData(c, c.FixedStep)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -255,11 +280,12 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 				}
 				if errors.Is(err, iss.ErrNoRates) {
 					skipped++
-				} else if err = a.db.SaveRates(d, rr); err != nil {
+				}
+				if err = a.db.SaveRateDay(d, rr); err != nil {
 					stop(fmt.Errorf("ставки за %s · %w", d, err))
 					commit.Unlock()
 					return
-				} else {
+				} else if len(rr) > 0 {
 					saved++
 				}
 				a.note(fmt.Sprintf("Ставки ISS · проверено %d из %d · сохранено %d · %s", saved+skipped, len(dates), saved, d))
@@ -275,13 +301,13 @@ func (a *App) loadRates(parent context.Context, dates []string) (string, error) 
 		return "", fmt.Errorf("%w. Сохранено сессий — %d из %d", cause, saved, len(dates))
 	}
 	if skipped > 0 {
-		return fmt.Sprintf("Сохранено дат ставок — %d. Без валютных ставок ISS — %d.", saved, skipped), nil
+		return fmt.Sprintf("Сохранено дат ставок — %d. Без доступных ставок ISS — %d.", saved, skipped), nil
 	}
 	return fmt.Sprintf("Загружено дат ставок — %d", saved), nil
 }
 
 func (a *App) Size(c engine.Config, targetBP int, budget int64) (engine.Sizing, error) {
-	d, err := a.db.Read()
+	d, err := a.researchData(c, c.FixedStep)
 	if err != nil {
 		return engine.Sizing{}, err
 	}
@@ -289,9 +315,27 @@ func (a *App) Size(c engine.Config, targetBP int, budget int64) (engine.Sizing, 
 }
 
 func (a *App) Value(book engine.Book, quotes []market.Quote, shocks []engine.Shock) (engine.Assessment, error) {
-	d, err := a.db.Read()
+	d, err := a.researchData(book.Config, true)
 	if err != nil {
 		return engine.Assessment{}, err
+	}
+	if len(book.Open) > 0 {
+		for i, x := range book.Open {
+			spec := d.Specs[x.Code]
+			if !spec.Perpetual && spec.Expiry < today() {
+				return engine.Assessment{}, fmt.Errorf("%s · серия истекла. Доступен исторический расчёт", x.Code)
+			}
+			if len(quotes) > i && quotes[i].Scale > 0 && quotes[i].Scale != spec.Scale {
+				return engine.Assessment{}, errors.New("стоимость шага изменилась, повторите оценку")
+			}
+			if i < len(book.Quoted) && book.Quoted[i] > 0 {
+				val := market.Money(&book.Quoted[i], spec.Scale)
+				if val == nil {
+					return engine.Assessment{}, fmt.Errorf("%s · цена за пределами диапазона", x.Code)
+				}
+				book.Open[i].Price = *val
+			}
+		}
 	}
 	return engine.Assess(d, book, quotes, shocks)
 }
@@ -307,7 +351,11 @@ func (a *App) Latest(codes []string, level string) ([]market.Quote, error) {
 	if !ok {
 		return nil, errors.New("нет подключения ISS")
 	}
-	if len(codes) == 0 || len(codes) > len(market.Codes) {
+	universe, err := a.Universe()
+	if err != nil {
+		return nil, err
+	}
+	if len(codes) == 0 || len(codes) > len(universe) {
 		return nil, errors.New("проверьте инструменты")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -316,11 +364,33 @@ func (a *App) Latest(codes []string, level string) ([]market.Quote, error) {
 	var rr []market.Rate
 	seen := map[string]bool{}
 	for i, code := range codes {
-		if market.Assets[code] == "" || seen[code] {
+		sp, err := pickSpec(universe, code)
+		if err != nil {
+			return nil, err
+		}
+		if seen[code] {
 			return nil, errors.New("неизвестный или повторный код")
 		}
 		seen[code] = true
-		q, err := source.Quote(ctx, code)
+		var q market.Quote
+		if market.Assets[code] != "" {
+			q, err = source.Quote(ctx, code)
+		} else {
+			var current market.Instrument
+			for _, l := range a.Catalogue().Items {
+				if l.Code == code {
+					current = l
+					break
+				}
+			}
+			p := market.Money(current.Price, sp.Scale)
+			_, stampErr := time.Parse(time.DateTime, current.Stamp)
+			_, clockErr := time.Parse(time.TimeOnly, current.Clock)
+			if p == nil || *p <= 0 || current.Basis != "LAST" || stampErr != nil || clockErr != nil || !market.Date(current.Date) {
+				return nil, fmt.Errorf("%s · нет LAST с отметкой времени в таблице рынка", code)
+			}
+			q = market.Quote{Code: code, Date: current.Date, Stamp: current.Stamp, TradeTime: current.Clock, Price: *p, Scale: sp.Scale}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -334,7 +404,7 @@ func (a *App) Latest(codes []string, level string) ([]market.Quote, error) {
 					return nil, err
 				}
 			}
-			q.PPM = engine.RateAt(rr, code, level, q.Date, q.Stamp)
+			q.PPM = engine.RateAtAsset(rr, sp.Asset, level, q.Date, q.Stamp)
 			if q.PPM == 0 {
 				return nil, fmt.Errorf("нет MR1 для %s за %s", code, q.Date)
 			}

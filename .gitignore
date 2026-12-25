@@ -14,7 +14,7 @@ portfolio*.json
 MOEX_test_*/
 REPORT.txt
 data/
-cache/
+/cache/
 .env*
 *.key
 *.pfx

@@ -95,6 +95,9 @@ func (a *App) PollMarket() (market.Snapshot, error) {
 	if sameSession && len(previous.Items) > 50 && len(data.Items)*2 < len(previous.Items) {
 		return empty, fmt.Errorf("в течение одной торговой даты ISS вернула только %d из прежних %d кодов RFUD. Сохранён предыдущий снимок", len(data.Items), len(previous.Items))
 	}
+	if err = a.rememberTerms(previous, data); err != nil {
+		return empty, err
+	}
 	if err = a.db.Put("rfud", data); err != nil {
 		return empty, err
 	}
@@ -151,7 +154,10 @@ func (a *App) Holdings() (engine.Inventory, error) {
 	if err != nil {
 		return engine.Inventory{}, err
 	}
-	s := a.Catalogue()
+	s, archived, err := a.closedTerms(a.Catalogue(), reg)
+	if err != nil {
+		return engine.Inventory{}, err
+	}
 	v, err := engine.MarkLedger(reg, max(today(), s.Day), s)
 	if err != nil {
 		return v, err
@@ -160,7 +166,34 @@ func (a *App) Holdings() (engine.Inventory, error) {
 	if err != nil {
 		return v, err
 	}
-	v.Carry = engine.CurrencyCarry(reg, data, min(yesterday(), s.Day))
+	universe, err := a.Universe()
+	if err != nil {
+		return v, err
+	}
+	data.Specs = map[string]market.Spec{}
+	for _, leg := range v.Rows {
+		sp := universe[leg.Code].Spec
+		if sp.Code == "" {
+			continue
+		}
+		data.Specs[leg.Code] = sp
+		if !sp.Perpetual || market.Assets[leg.Code] != "" {
+			continue
+		}
+		sub, e := a.researchData(engine.Config{Level: "FIX", Positions: []engine.Position{{Code: leg.Code}}}, true)
+		if e != nil {
+			continue
+		}
+		data.Bars = append(data.Bars, sub.Bars...)
+		if sub.Adjustments[leg.Code] != nil {
+			if data.Adjustments == nil {
+				data.Adjustments = map[string]map[string]int64{}
+			}
+			data.Adjustments[leg.Code] = sub.Adjustments[leg.Code]
+		}
+	}
+	engine.EnrichInventory(&v, reg, data, min(yesterday(), s.Day), s)
+	v.ArchivedTicks = archived
 	return v, nil
 }
 
@@ -184,6 +217,14 @@ func (a *App) Chart(key string, online bool) (Trend, error) {
 	id := "trend:" + key
 	if err := a.db.Load(id, &z); err != nil {
 		return z, err
+	}
+	if sp, e := market.Contract(item); e == nil && market.Assets[item.Code] == "" {
+		if h, e := a.series(sp); e == nil && len(h.Rows) > 0 && h.Rows[len(h.Rows)-1].Day >= z.Through {
+			z = Trend{Rows: h.Rows, Through: h.Rows[len(h.Rows)-1].Day}
+			if h.Checked >= yesterday() {
+				return z, nil
+			}
+		}
 	}
 	// Use the already verified daily data, even when ISS is offline.
 	if market.Assets[item.Code] != "" {
@@ -218,12 +259,16 @@ func (a *App) Chart(key string, online bool) (Trend, error) {
 	}
 	to := yesterday()
 	end, _ := time.Parse(time.DateOnly, to)
-	from := end.AddDate(-1, 0, 0).Format(time.DateOnly)
+	from := max(item.FirstDay, end.AddDate(-1, 0, 0).Format(time.DateOnly))
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
 	rows, err := source.Series(ctx, item, from, to)
 	if err != nil {
 		z.Warning = err.Error()
+		return z, nil
+	}
+	if len(rows) == 0 {
+		z.Warning = "Нет истории в ISS"
 		return z, nil
 	}
 	seen := map[string]market.Observation{}

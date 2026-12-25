@@ -21,16 +21,20 @@ type Sizing struct {
 // Include ALL full paths, even those unaffordable with the starting cash.
 // The cash threshold to avoid an event is ceil(margin/2) - accrued P&L.
 // Equality is safe. Never reduce risk by removing hard-to-fund dates.
-func thresholds(days []session, c Config, indices []int, targetBP int) Sizing {
+func thresholds(days []session, c Config, indices []int, targetBP int) (Sizing, error) {
 	p := Sizing{Base: len(indices), Allowed: len(indices) * targetBP / 10000, Floor: 1}
 	required := make([]int64, 0, p.Base)
 	for _, i := range indices {
 		s := days[i]
 		p.Floor = max(p.Floor, s.margin)
-		var cost, need int64
+		var cost, move, need int64
 		for _, d := range days[i+1 : i+c.Horizon+1] {
 			cost += d.cost
-			need = max(need, (d.margin+1)/2-(d.net-s.net)+cost)
+			move += d.move
+			need = max(need, (d.margin+1)/2-move+cost)
+			if !within(cost) || !within(move) || !within(move-cost) || !within(need) {
+				return Sizing{}, errRange
+			}
 		}
 		required = append(required, need)
 	}
@@ -52,7 +56,7 @@ func thresholds(days []session, c Config, indices []int, targetBP int) Sizing {
 			add(k)
 		}
 	}
-	return p
+	return p, nil
 }
 func gcd(a, b int) int {
 	for b != 0 {
@@ -67,7 +71,14 @@ func Plan(data market.Data, c Config, targetBP int, budget int64) (Sizing, error
 	if targetBP < 0 || targetBP > 10000 || budget < 1 || budget > MaxCash {
 		return Sizing{}, errors.New("проверьте бюджет и частоту от 0 до 100%")
 	}
-	days := prepare(data, c)
+	history, err := prepare(data, c)
+	if err != nil {
+		return Sizing{}, err
+	}
+	days, err := history.price(c.Positions)
+	if err != nil {
+		return Sizing{}, err
+	}
 	span := c.Horizon
 	if c.Common {
 		span = c.Max
@@ -87,7 +98,10 @@ func Plan(data market.Data, c Config, targetBP int, budget int64) (Sizing, error
 	if len(ids) == 0 {
 		return Sizing{}, errors.New("нет полных периодов для подбора капитала")
 	}
-	p := thresholds(days, c, ids, targetBP)
+	p, err := thresholds(days, c, ids, targetBP)
+	if err != nil {
+		return Sizing{}, err
+	}
 	p.Missing = len(days) - span - p.Base
 	p.Budget = budget
 	// Reduce the basket to its smallest integral ratio. Re-price every trial
@@ -111,8 +125,13 @@ func Plan(data market.Data, c Config, targetBP int, budget int64) (Sizing, error
 	lo, hi := 0, capLots+1
 	for hi-lo > 1 {
 		k := (lo + hi) / 2
-		c.Positions = basket(k)
-		if thresholds(prepare(data, c), c, ids, targetBP).Capital <= budget {
+		trial, err := history.price(basket(k))
+		if err != nil {
+			hi = k
+			continue
+		}
+		estimate, err := thresholds(trial, c, ids, targetBP)
+		if err == nil && estimate.Capital <= budget {
 			lo = k
 		} else {
 			hi = k

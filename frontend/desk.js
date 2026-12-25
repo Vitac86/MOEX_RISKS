@@ -51,8 +51,8 @@ function deskHelp(){
  modal('Как читать рынок и портфель',
   title('Источник и цена'),hint('Коды и значения берутся из ISS Московской биржи. В колонке цены указан источник — последняя сделка LAST либо расчётная цена SETTLEPRICE. Изменение LAST измеряется к цене последней сделки предыдущего дня, расчётной цены — к предыдущей расчётной цене. Нулевое значение фандинга отличается от пропуска.'),
   title('Как записывать сделки'),hint('Одна строка в журнале — одна покупка или продажа. Внутри дня важен порядок ввода. Сделка в сторону позиции меняет среднюю цену. Встречная сделка сокращает позицию, закрывает её либо открывает остаток в противоположную сторону. Исполнение и перенос на другую серию вносятся вручную.'),
-  title('Что входит в оценку'),hint('Движение цены в рублях = (цена оценки − средняя цена входа) × контракты со знаком × STEPPRICE / MINSTEP. Закрытая часть рассчитана по цене встречной сделки с тем же текущим множителем. Исторический курс мог отличаться. Вклад фандинга USDRUBF, EURRUBF и CNYRUBF показан отдельно по ежедневному остатку до сделок дня. Комиссии и дивиденды не включены. Если данных хотя бы по одной позиции не хватает, общий показатель скрыт.'),
-  title('Обеспечение'),hint('Справочная сумма равна INITIALMARGIN × модуль количества контрактов по каждой позиции. Концентрация, сторона сделки и взаимозачёты в этом показателе не учтены. Дневная модель НПР с учётом фандинга доступна в разделе «Анализ риска» для USDRUBF, EURRUBF и CNYRUBF.'),
+  title('Что входит в оценку'),hint('Движение цены в рублях = (цена оценки − средняя цена входа) × контракты со знаком × STEPPRICE / MINSTEP. Закрытая часть рассчитана по цене встречной сделки с тем же текущим множителем. Исторический курс мог отличаться. Фандинг вечных контрактов и доступные дивидендные поправки показаны отдельно по ежедневному остатку до сделок дня. Комиссии и поставка не включены. Если данных хотя бы по одной позиции не хватает, общий показатель скрыт.'),
+  title('Обеспечение'),hint('Справочная сумма равна INITIALMARGIN × модуль количества контрактов по каждой позиции. Концентрация, сторона сделки и взаимозачёты в этом показателе не учтены. В журнале НПР оценены по справочному ГО снимка. В разделе «Анализ риска» ставки и даты выбираются отдельно для моделирования. Переносится открытый остаток по каждому коду. Вход моделируется заново на каждую дату.'),
   title('Свежесть данных'),hint('При открытом приложении рынок проверяется автоматически раз в минуту. При ошибках интервал растёт до 15 минут. Бесплатные данные могут запаздывать. Дневная история запрашивается отдельно по вчерашнее число по Москве. Нажмите на статус ISS, чтобы проверить дату данных.'));
 }
 function paintStatus(){
@@ -97,7 +97,8 @@ async function poll(){
  try{
   const data=await api.PollMarket();
   if(!data.Items?.length)throw Error('Пустой список RFUD');
-  applySnapshot(data);problem='';failures=0;await revalue();
+  applySnapshot(data);problem='';failures=0;await getUniverse();await revalue();
+  if(cfg.fixedStep&&section!=='stress'&&section!=='book')queue();
   if(area==='market')loadChart();
  }catch(e){problem=explain(e);failures++}
  finally{
@@ -112,7 +113,7 @@ async function commit(change){
  try{
   const r=structuredClone(register);change(r);
   register=await api.SaveRegister(r);register.Operations??=[];register.Stars??=[];
-  await revalue();
+  scheduleSelection();await revalue();
   return true;
  }catch(e){
   if($('modal').open&&$('orderError'))$('orderError').textContent=explain(e);
@@ -195,6 +196,8 @@ function instrument(l){
  const add=button('＋ Сделка',()=>order(l.Key),'primary');
  box.append(line(head,add),line(el('strong',quote(l.Price),'headline'),toned(l.Change,signed(l.Change))),
   el('small',markLabel(l)+(l.Clock?' · '+date(l.Date):'')));
+ if(available(l.Code))box.append(button('Анализ риска →',()=>modelFrom([freshLeg(l.Code)],0),'link to-analysis'));
+ else box.append(hint(directory.get(l.Code)?.Issue||'Для расчёта нужны параметры серии из ISS.'));
  const target=el('div');target.id='trendBox';
  const field=options([['Price','Расчётная цена'],['Funding','Фандинг'],['Volume','Объём'],['Interest','Откр. позиции']],metric,v=>{metric=v;paintTrend()},'График по дням');
  field.id='metric';
@@ -267,7 +270,7 @@ function numberInput(value,step='any'){
 }
 function editCash(){
  const cash=numberInput(register.Cash||'',0.01),error=el('div',undefined,'minus');error.id='orderError';
- modal('Капитал для сравнения',field('Внесённая сумма, ₽',cash),hint('Используется для сравнения со справочным ГО. Значение 0 отключает сравнение.'),error,
+ modal('Капитал для сравнения',field('Внесённая сумма, ₽',cash),hint('Сумма взносов за вычетом выводов. К ней программа прибавляет результат сделок и начисления. Значение 0 отключает оценку средств и НПР.'),error,
  button('Сохранить',async()=>{
   if(!Number.isFinite(cash.valueAsNumber)||cash.valueAsNumber<0||!cash.checkValidity()){error.textContent='Укажите сумму в рублях с точностью до копейки.';return}
   if(await commit(r=>r.Cash=cash.valueAsNumber))$('modal').close();
@@ -304,6 +307,7 @@ function order(key,index=-1,offset=null){
  const ok=button(old?'Сохранить изменения':'Записать сделку',async()=>{
   if(!target||!Number.isInteger(size.valueAsNumber)||!size.checkValidity()||!Number.isFinite(px.valueAsNumber)||!when.value||!when.checkValidity()){err.textContent='Проверьте инструмент, целое количество, цену и дату.';return}
   const l=byKey.get(target);
+  if(l?.FirstDay&&when.value<l.FirstDay){err.textContent='Эта серия ещё не торговалась в выбранную дату.';return}
   if(l?.Expiry&&when.value>l.Expiry){err.textContent='Дата позже последнего торгового дня серии.';return}
   const op={Key:target,Day:when.value,Lots:+dir.value*size.valueAsNumber,Price:px.valueAsNumber};
   if(await commit(r=>{if(index>=0)r.Operations[index]=op;else r.Operations.push(op)})){
@@ -323,20 +327,25 @@ function inspect(key){
  selected=key;typed=byKey.get(key).Code;$('lookup').value=typed;$('group').value='all';segment='all';tabs('universes',segment);pageIndex=0;
  selectArea('market');
 }
-function fxScenario(){
+function singleFillScenario(){
  const ops=register.Operations;
  if(!ops.length||!register.Cash||ops.length!==held.size||ops.some(o=>!codes.includes(o.Key.split('/').pop())))return null;
  return {cash:register.Cash,level:'H',legs:ops.map(o=>{
   const code=o.Key.split('/').pop();
-  return {code,price:o.Price,date:o.Day,dir:Math.sign(o.Lots),lots:Math.abs(o.Lots),rate:defaults[code]};
+  return {code,price:o.Price,date:o.Day,dir:Math.sign(o.Lots),lots:Math.abs(o.Lots),rate:proposed(code)};
  })};
 }
 function drawLedger(){
  const a=inventory,hs=a.Rows.filter(h=>h.Lots);
  const cov=n=>fmt(n)+' из '+fmt(hs.length)+' позиций';
  $('ledgerStamp').textContent='Капитал '+(register.Cash?cashRu(register.Cash):'не задан')+' · '+fmt(register.Operations.length)+' сделок · Снимок '+date(snapshot.Day);
- const cards=kpis(['Открыто · от цены',cashRu(a.Move),cov(a.Marked)+' · оценка',pnlColor(a.Move)],['Закрыто · от цены',cashRu(a.Closed),'По текущей стоимости шага',pnlColor(a.Closed)],['Справочное ГО',cashRu(a.Margin),cov(a.WithMargin)]);
+ const cards=kpis(['Открыто · от цены',cashRu(a.Move),cov(a.Marked)+' · оценка',pnlColor(a.Move)],['Закрыто · от цены',cashRu(a.Closed),a.ArchivedTicks?.length?'Есть архивные шаги':'По текущей стоимости шага',pnlColor(a.Closed)],['Справочное ГО',cashRu(a.Margin),cov(a.WithMargin)]);
  $('accountView').replaceChildren(cards);
+ if(a.ArchivedTicks?.length)$('accountView').append(hint('Для закрытых серий использована последняя сохранённая стоимость шага. '+a.ArchivedTicks.join(', ')));
+ if(register.Cash&&hs.length){
+  $('accountView').append(kpis(['Средства · оценка',cashRu(a.Equity),'С учётом начислений'],['НПР1 · оценка',cashRu(a.NPR1),'Средства минус ГО',pnlColor(a.NPR1)],['НПР2 · оценка',cashRu(a.NPR2),'Средства минус ½ ГО',pnlColor(a.NPR2)]));
+  if(a.Issue)$('accountView').append(hint(a.Issue));
+ }
  if(register.Cash&&a.Margin!=null){
   const k=el('div',undefined,'coverage');
   const ratio=a.Margin/register.Cash;
@@ -345,16 +354,21 @@ function drawLedger(){
  }
  if(a.Carry?.length){
   const box=el('div',undefined,'carry-summary');
-  box.append(el('b','Вклад фандинга за весь журнал'));
-  for(const f of a.Carry)box.append(el('span',f.Code+' · '+(f.Contribution==null?'нет полных данных':cashRu(f.Contribution)+' по '+date(f.Until))));
+  box.append(el('b','Начисления по журналу'));
+  for(const f of a.Carry)box.append(el('span',f.Code+' · '+(f.Issue||((f.Contribution==null?'фандинг неизвестен':'фандинг '+cashRu(f.Contribution))+(f.Adjustment?' · поправка '+cashRu(f.Adjustment):'')+' по '+date(f.Until)))));
   $('accountView').append(box);
  }
  const host=$('holdings');host.replaceChildren();tabs('logMode',logMode);
  const actions=$('ledgerActions');actions.replaceChildren();
- const fx=fxScenario();
- if(fx&&logMode==='open')actions.append(button('Проверить НПР и фандинг →',()=>{
+ if(hs.length&&logMode==='open'){
+  const transfer=button('В анализ риска →',()=>modelFrom(hs.map(h=>({...freshLeg(h.Code),lots:Math.abs(h.Lots),dir:Math.sign(h.Lots)})),register.Cash),'link');
+  transfer.title='Проверить текущий состав на прошлых ценах входа. Без заданного взноса сохраняется капитал модели.';
+  actions.append(transfer);
+ }
+ const fx=singleFillScenario();
+ if(fx&&logMode==='open')actions.append(button('Сценарий по ценам входа →',()=>{
     draft=structuredClone(fx);changeBook();drawBook();selectArea('research');goSection('book');
-    bookMsg('Параметры перенесены из журнала. Проверьте их и сохраните валютный сценарий для расчёта. Последующие операции журнала его не меняют.');
+    bookMsg('Параметры перенесены из журнала. Проверьте их и сохраните сценарий для расчёта. Последующие операции журнала его не меняют.');
  },'link'));
  if(logMode==='log'){
   const ops=register.Operations.map((o,i)=>({...o,i})).sort((a,b)=>b.Day.localeCompare(a.Day)||b.i-a.i);

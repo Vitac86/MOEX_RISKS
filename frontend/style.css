@@ -141,3 +141,20 @@ th[aria-sort] .sort,th[aria-sort] .sort span{color:var(--blue)}
   #detail td{font-size:12px}
   .sort{font-size:11px;gap:3px}
 }
+
+.choose-contract{flex:1;justify-content:space-between;overflow:hidden;gap:5px}
+.choose-contract b{overflow:hidden;text-overflow:ellipsis}
+.series-note{display:block;font-size:11px;margin-top:5px;overflow-wrap:anywhere}
+dialog:has(#contractSearch){width:min(570px,94vw)}
+#contractSearch{height:42px;margin:3px 0 10px}
+#contractSearch+.tabs{width:fit-content;flex-wrap:wrap;margin-bottom:9px}
+.contract-pick{max-height:45vh;overflow:auto;margin:7px 0;overscroll-behavior:contain}
+.pick-item{width:100%;height:auto;min-height:54px;gap:8px;border:0;border-bottom:1px solid var(--line);border-radius:0;justify-content:space-between;text-align:left}
+.pick-item>span:first-child{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.pick-item small{display:block;margin-top:2px}
+.model-basis{display:flex;align-items:center;gap:12px;padding:12px 15px;margin-top:14px;background:#e9f1ff;color:#24477b;border-radius:9px;font-size:12px;line-height:1.55}
+.model-basis .link{flex:none}
+#factorOptions{margin-top:16px}
+#accountView .kpis+.kpis{margin-top:12px}
+#ledgerActions{display:flex;gap:15px;flex-wrap:wrap}
+.to-analysis{margin:8px 0}

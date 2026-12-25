@@ -2,7 +2,7 @@
 // Amounts use the same integer kopecks as the Go engine. Only formatting,
 // filtering and chart layout are done here.
 const rub=k=>money(k)+' ₽';
-const price=k=>(k/100000).toLocaleString('ru-RU',{maximumFractionDigits:5,minimumFractionDigits:2});
+const price=(k,scale)=>(k/(scale||100000)).toLocaleString('ru-RU',{maximumFractionDigits:5,minimumFractionDigits:2});
 const percent=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+'%';
 const pnlColor=n=>n<0?'minus':n>0?'plus':'';
 const block=(...children)=>{const box=el('div',undefined,'panel');box.append(...children);return box};
@@ -42,7 +42,7 @@ function initTools(){
  initBook();
 }
 function goSection(id){
- section=id;tabs('sections',id);
+ section=id;tabs('sections',id);researchNotes();
  $('lab').hidden=id==='book';$('tracking').hidden=id!=='book';
  if(id==='book'){renderBook();return}
  renderSection();
@@ -66,20 +66,20 @@ function renderSection(){
 }
 function tradeJournal(res,e,conf){
  const card=kpis(['Капитал',rub(e.Capital),'Номинал '+rub(e.Gross)],['Условный выход',date(e.Exit),'День '+e.ExitDay+' · '+(e.Hit2?'НПР2 < 0':'конец срока')],['Результат',rub(e.PnL),percent(e.Return)+' от капитала',pnlColor(e.PnL)]);
- const legs=grid(['Контракт','Кол-во','Вход','Выход','Безубыток','Цена Δ, ₽','Вклад фандинга, ₽','Итог, ₽'],res.Legs.map(f=>
- [f.Code,f.Lots,price(f.Open),price(f.Close),price(f.BreakEven),money(f.Move),money(-f.Funding),money(f.PnL)]));
+ const legs=grid(['Контракт','Кол-во','Вход','Выход','Безубыток','Цена Δ, ₽','Поправка, ₽','Вклад фандинга, ₽','Итог, ₽'],res.Legs.map(f=>
+ [f.Code,f.Lots,price(f.Open,f.Scale),price(f.Close,f.Scale),price(f.BreakEven,f.Scale),money(f.Move-f.Adjustment),money(f.Adjustment),money(-f.Funding),money(f.PnL)]));
  const box=el('div'),lab=el('label',undefined,'inline'),check=el('input');check.type='checkbox';
  lab.append(check,el('span','Показать гипотетические дни после выхода'));lab.hidden=e.ExitDay===conf.Horizon;
  const fill=()=>{
   const path=res.Path.filter(d=>d.Day<=e.ExitDay||check.checked);
-  const daily=grid(['День','Дата','Цена Δ, ₽','Вклад фандинга, ₽','Средства, ₽','ГО, ₽','НПР1, ₽','НПР2, ₽'],path.map(d=>
+  const daily=grid(['День','Дата','Переоценка¹, ₽','Вклад фандинга, ₽','Средства, ₽','ГО, ₽','НПР1, ₽','НПР2, ₽'],path.map(d=>
     [d.Day,date(d.Date),money(d.Move),money(-d.Funding),money(d.Equity),money(d.Margin),money(d.NPR1),money(d.NPR2)]));
   daily.querySelectorAll('tbody tr').forEach((r,i)=>{if(i+1===e.ExitDay)r.className='exit-day';if(i+1>e.ExitDay)r.className='ghost'});
   box.replaceChildren(daily);
  };
  check.onchange=fill;fill();
  modal('Вход '+date(e.Date)+' · '+conf.Horizon+' торг. дн.',card,legs,
- hint('Безубыток по каждой позиции учитывает фандинг до выхода. Плюс в его вкладе означает поступление. Комиссии исключены.'),lab,box);
+ hint('¹ Переоценка включает дивидендную поправку, когда она применима. Безубыток учитывает пройденный путь до выхода и фандинг. Плюс в его вкладе означает поступление. Комиссии исключены.'),lab,box);
 }
 
 // SVG strips preserve calendar order for trades and the actual spacing of
@@ -172,7 +172,7 @@ function showTrades(){
   list.replaceChildren(line(title('Сделки · '+fmt(items.length)),select));
   if(!items.length){list.append(hint('Таких входов нет.'));return}
   const cols=part==='funding'?[['Date','Вход'],['ExitDay','Дни'],['Funding','Расход, ₽'],['CarryPct','От взноса'],['AnnualCarry','Годовые'],['BreakEvenPct','От номинала'],['PnL','Итог, ₽']]:
-   [['Date','Вход'],['Exit','Выход'],['ExitDay','Дни'],['Hit2','Причина'],['Move','Цена Δ, ₽'],['Funding','Расход, ₽'],['PnL','Итог, ₽'],['Return','Доходность']];
+   [['Date','Вход'],['Exit','Выход'],['ExitDay','Дни'],['Hit2','Причина'],['Move','Переоценка, ₽'],['Funding','Расход, ₽'],['PnL','Итог, ₽'],['Return','Доходность']];
   const sc=grid(cols.map(c=>c[1]),items.slice(25*tradePage,25*tradePage+25).map(e=>cols.map(([k])=>{
    if(k==='Date')return button(date(e.Date),()=>journal(e),'link');
    if(k==='Exit')return date(e.Exit);
@@ -238,7 +238,7 @@ function accountCards(a){
 }
 function deltaRows(z){
  const a=z.Now,b=z.Then;
- return grid(['Показатель, ₽','До','После','Изменение'],[['Equity','Средства'],['Move','От изменения цен'],['Funding','Расход на фандинг'],['PnL','Результат'],['Margin','ГО'],['NPR1','НПР1'],['NPR2','НПР2'],['ToMinimum','Довнести до НПР2 = 0']].map(([k,name])=>[name,money(a[k]),money(b[k]),money(b[k]-a[k])]));
+ return grid(['Показатель, ₽','До','После','Изменение'],[['Equity','Средства'],['Move','Переоценка'],['Funding','Расход на фандинг'],['PnL','Результат'],['Margin','ГО'],['NPR1','НПР1'],['NPR2','НПР2'],['ToMinimum','Довнести до НПР2 = 0']].map(([k,name])=>[name,money(a[k]),money(b[k]),money(b[k]-a[k])]));
 }
 function stressPanel(container,book,quotes,initial){
  const form=el('div'),gridBox=el('div',undefined,'inputgrid'),output=el('div');
@@ -252,7 +252,7 @@ function stressPanel(container,book,quotes,initial){
      numeric('Новая ставка ГО, %',c.rate,0.0001,500,0.0001,v=>{c.rate=v;run()}));
    form.append(row);
   });
-  gridBox.append(numeric('Множитель фандинга',mult,0,10,0.01,v=>{mult=v;run()}),numeric('Доп. сессии фандинга',days,0,250,1,v=>{days=v;run()}));
+  if(changes.some(c=>refOf(c.code)?.Perpetual))gridBox.append(numeric('Множитель фандинга',mult,0,10,0.01,v=>{mult=v;run()}),numeric('Доп. сессии фандинга',days,0,250,1,v=>{days=v;run()}));
  }
  const reset=button('Вернуть исходные',()=>{days=0;mult=1;changes.forEach((x,i)=>{x.move=0;x.rate=initial.Legs[i].Rate/10000});inputs();run()},'link');
  function run(){
@@ -269,7 +269,7 @@ function stressPanel(container,book,quotes,initial){
     const z=await api.Value(book,quotes,shocks);
     if(key!==token||!container.isConnected)return;
     output.replaceChildren(accountCards(z.Then),block(title('Влияние на портфель'),deltaRows(z),
-     grid(['Контракт','Цена до','Цена после','ГО после, ₽','Итог после, ₽'],z.Legs.map(l=>[l.Code,price(l.Price),price(l.ShockPrice),money(l.ShockMargin),money(l.ShockPnL)]))));
+     grid(['Контракт','Цена до','Цена после','ГО после, ₽','Итог после, ₽'],z.Legs.map(l=>[l.Code,price(l.Price,l.Scale),price(l.ShockPrice,l.Scale),money(l.ShockMargin),money(l.ShockPnL)]))));
    }catch(e){if(key===token)output.replaceChildren(el('div',explain(e),'warn-card'))}
   },130);
  }
@@ -281,7 +281,7 @@ function stressPanel(container,book,quotes,initial){
 async function showStress(){
  const id=extraId,book={Config:configUsed,Open:[]};
  const dst=$('extra'),area=el('div');
- dst.append(hint('Условный вход по последним дневным ценам выбранного периода. Открытые сделки можно проверить во вкладке «Валютные позиции».'),area);
+ dst.append(hint('Условный вход по последним дневным ценам периода с фиксированным шагом снимка. Открытые сделки можно проверить во вкладке «Открытые позиции».'),area);
  try{
   const z=await api.Value(book,[],[]);
   if(id===extraId)stressPanel(area,book,[],z);
@@ -293,23 +293,22 @@ let savedBook=null,draft,dirty=false,pricing='fix',markVersion=0,notified=0;
 function snapshotFromModel(){
  return {cash:cfg.mode==='rub'?cfg.rub:null,level:cfg.level,legs:cfg.positions.map(p=>({...p,price:null,date:''}))};
 }
-function needsRates(){return !!savedBook&&savedBook.level!=='FIX'}
 function prepareBook(b){
  if(!b||!(b.cash>=0.01&&b.cash<=statusInfo.MaxCash/100))throw Error('Укажите внесённый капитал в рублях.');
  if(Math.abs(Math.round(b.cash*100)-b.cash*100)>Math.max(.0001,b.cash*100*Number.EPSILON))throw Error('Укажите капитал с точностью до копейки.');
  const positions=[],open=[];
  for(const p of b.legs){
-  if(!codes.includes(p.code)||![1,-1].includes(p.dir)||!Number.isInteger(p.lots)||p.lots<1||p.lots>statusInfo.MaxLots||!(p.price>0&&p.price<=1000)||!p.date||p.date<'2022-12-05')throw Error('Проверьте количество, цену и торговую дату каждой позиции.');
-  if(b.level==='FIX'&&!(p.rate>=0.0001&&p.rate<=100))throw Error('Укажите ручные ставки ГО до 100%.');
-  positions.push({Code:p.code,Lots:p.lots*p.dir,PPM:Math.round(p.rate*10000)});
-  open.push({Code:p.code,Date:p.date,Price:Math.round(p.price*100000)});
+  if(!available(p.code)||![1,-1].includes(p.dir)||!Number.isInteger(p.lots)||p.lots<1||p.lots>statusInfo.MaxLots||!(p.price>0&&p.price<=1e12)||!p.date||p.date<'2022-12-05')throw Error('Проверьте количество, цену и торговую дату каждой позиции.');
+  if(b.level==='FIX'&&!(p.rate>=0.0001&&p.rate<=500))throw Error('Укажите ручные ставки ГО до 500%.');
+  positions.push({Code:p.code,Lots:p.lots*p.dir,PPM:Math.round(p.rate*10000)||0});
+  open.push({Code:p.code,Date:p.date,Price:0});
  }
- return {Config:{Positions:positions,Cash:Math.round(b.cash*100),DepositBP:0,Level:b.level,Horizon:1,Max:1,Common:false,From:'',To:''},Open:open};
+ return {Quoted:b.legs.map(p=>p.price),Config:{Positions:positions,Cash:Math.round(b.cash*100),DepositBP:0,Level:b.level,Horizon:1,Max:1,Common:false,From:'',To:''},Open:open};
 }
 function initBook(){
  try{
   const v=JSON.parse(localStorage.getItem(bookKey));
-  if(v?.legs?.length&&v.legs.every(p=>codes.includes(p.code))){prepareBook(v);savedBook=v}
+  if(v?.legs?.length&&v.legs.every(p=>typeof p.code==='string'&&[1,-1].includes(p.dir)))savedBook=v;
 
   $('notify').checked=localStorage.getItem(bookKey+'-notify')==='1';
  }catch{}
@@ -318,19 +317,16 @@ function initBook(){
  $('realLevel').replaceChildren(...Array.from($('level').options,x=>new Option(x.text,x.value)));
  $('realLevel').onchange=e=>{draft.level=e.target.value;changeBook();drawBook()};
  $('realCash').oninput=e=>{draft.cash=e.target.valueAsNumber;changeBook()};
- $('addReal').onclick=()=>{
-  const code=codes.find(x=>!draft.legs.some(p=>p.code===x));
-  if(code){draft.legs.push({code,dir:1,lots:1,rate:defaults[code],price:null,date:''});changeBook();drawBook()}
- };
+ $('addReal').onclick=()=>chooseSeries(draft.legs,null,code=>{draft.legs.push({...freshLeg(code),price:null,date:''});changeBook();drawBook()});
  $('copyBook').onclick=()=>{draft=snapshotFromModel();changeBook();drawBook()};
- $('clearBook').onclick=()=>modal('Удалить валютный сценарий?',
+ $('clearBook').onclick=()=>modal('Удалить сценарий?',
   hint('Позиции и параметры уведомлений будут удалены с этого компьютера. История котировок, ставки и настройки модели сохранятся.'),
   line(button('Отмена',()=>$('modal').close()),button('Удалить сценарий',()=>{
    try{
     for(const suffix of ['-auto','-notify',''])localStorage.removeItem(bookKey+suffix);
     markVersion++;savedBook=null;draft=snapshotFromModel();dirty=false;notified=0;pricing='fix';
     $('notify').checked=false;$('warning').hidden=true;
-    $('modal').close();drawBook();renderBook();
+    $('modal').close();drawBook();scheduleSelection();renderBook();
    }catch(e){$('modal').close();bookMsg(explain(e))}
   },'primary')));
  $('undoReal').onclick=()=>{dirty=false;draft=savedBook?structuredClone(savedBook):snapshotFromModel();drawBook();renderBook()};
@@ -338,7 +334,7 @@ function initBook(){
   try{
    prepareBook(draft);
    localStorage.setItem(bookKey,JSON.stringify(draft));savedBook=structuredClone(draft);
-   dirty=false;notified=0;drawBook();renderBook();
+   dirty=false;notified=0;drawBook();scheduleSelection();renderBook();
   }catch(e){bookMsg(explain(e))}
  };
  tabHandler('pricing',id=>{pricing=id;renderBook()});
@@ -360,19 +356,18 @@ function drawBook(){
  $('undoReal').disabled=!dirty;
  $('savedStatus').textContent=dirty?'Изменения не сохранены':savedBook?'Сохранено на этом компьютере':'Введите параметры фактических сделок';
  const host=$('realRows');host.replaceChildren();
- $('addReal').hidden=draft.legs.length>=codes.length;
+ $('addReal').hidden=codes.every(k=>draft.legs.some(p=>p.code===k));
  draft.legs.forEach((p,i)=>{
-  const choices=codes.filter(x=>!draft.legs.some(q=>q!==p&&q.code===x));
-  const select=options(choices.map(x=>[x,x]),p.code,v=>{p.code=v;p.rate=defaults[v];p.price=null;changeBook();drawBook()},'Инструмент');
+  const select=seriesButton(p,draft.legs,()=>{p.price=null;p.date='';changeBook();drawBook()});
   const dir=options([['1','Лонг'],['-1','Шорт']],String(p.dir),v=>{p.dir=+v;dir.classList.toggle('short',p.dir<0);changeBook()},'Направление');
   dir.className='direction'+(p.dir<0?' short':'');
   const top=line(select,dir);
   if(draft.legs.length>1)top.append(button('×',()=>{draft.legs.splice(i,1);changeBook();drawBook()},'close'));
   const box=el('div',undefined,'position'),row=el('div',undefined,'pair');
-  row.append(numeric('Контракты',p.lots,1,statusInfo.MaxLots,1,v=>{p.lots=v;changeBook()}),numeric('Цена входа',p.price??'',0.00001,1000,0.00001,v=>{p.price=v;changeBook()}));
+  row.append(numeric('Контракты',p.lots,1,statusInfo.MaxLots,1,v=>{p.lots=v;changeBook()}),numeric('Цена входа',p.price??'',0.00000001,1e12,'any',v=>{p.price=v;changeBook()}));
   const lab=el('label','Дата входа'),dt=el('input');dt.type='date';dt.min='2022-12-05';dt.value=p.date;dt.onchange=()=>{p.date=dt.value;changeBook()};lab.append(dt);
-  box.append(top,row,lab);
-  if(draft.level==='FIX')box.append(numeric('Ставка ГО, %',p.rate,0.0001,100,0.0001,v=>{p.rate=v;changeBook()}));
+  box.append(top,describe(p,draft.level),row,lab);
+  if(draft.level==='FIX')box.append(numeric('Ставка ГО, %',p.rate??'',0.0001,500,0.0001,v=>{p.rate=v;changeBook()}));
   host.append(box);
  });
 }
@@ -383,7 +378,7 @@ async function renderBook(){
  if(dirty)return;
  const dst=$('valuation'),token=++markVersion;
  tabs('pricing',pricing);bookMsg('');dst.replaceChildren();
- if(!savedBook){$('markStamp').textContent='Нет сохранённых позиций';dst.append(block(title('Добавьте первую позицию'),hint('Заполните цену и дату входа, количество и общий капитал слева. «Из модели» копирует инструменты и направления. Для проверки дневных итогов нужны загруженные сессии с даты открытия.')));return}
+ if(!savedBook){$('markStamp').textContent='Нет сохранённых позиций';dst.append(block(title('Добавьте первую позицию'),hint('Заполните цену и дату входа, количество и общий капитал слева. «Из модели» копирует инструменты и направления. После сохранения история и ставки загружаются автоматически.')));return}
  const live=pricing==='last';
  $('markStamp').textContent=live?'Запрашиваем LAST и дату сделки…':'Пересчёт по сохранённой истории…';
 
@@ -397,18 +392,18 @@ async function renderBook(){
   $('markStamp').textContent=(live?'Последняя сделка · ':'Расчётная цена · ')+date(z.Date)+(z.FundedUntil?' · Фандинг по '+date(z.FundedUntil):' · Нет дневной истории');
   const warning=!z.FundedUntil?'В день открытия начислений нет. ':z.FundedUntil<statusInfo.Until?'История заканчивается раньше вчерашней даты. Проверьте календарь и обновление. ':'';
   const cutoff=z.FundedUntil&&z.FundedUntil<z.Date?'Начисления после '+date(z.FundedUntil)+' не включены. ':'';
-  bookMsg(warning+(live?cutoff+'Котировки могут запаздывать. Время сделок московское.':''));
+  bookMsg('Переоценка с шагом из снимка. '+warning+(live?cutoff+'Котировки могут запаздывать. Время сделок московское.':''));
   dst.append(accountCards(a),block(title('Результат с момента открытия'),
-   pair('Изменение цены',rub(a.Move)),pair('Вклад фандинга',rub(-a.Funding)),pair('Итого без комиссий',rub(a.PnL)+' · '+percent(a.Return)),
-   grid(['Инструмент','Кол-во','Открытие','Цена входа',live?'LAST':'Расчётная','Итог, ₽',...(live?['Время МСК']:[])],z.Legs.map(l=>[l.Code,l.Lots,date(l.Date),price(l.Entry),price(l.Price),money(l.PnL),...(live?[l.TradeTime]:[])]))),
+   pair('Переоценка с поправками',rub(a.Move)),pair('Вклад фандинга',rub(-a.Funding)),pair('Итого без комиссий',rub(a.PnL)+' · '+percent(a.Return)),
+   grid(['Инструмент','Кол-во','Открытие','Цена входа',live?'LAST':'Расчётная','Поправка, ₽','Итог, ₽',...(live?['Время МСК']:[])],z.Legs.map(l=>[l.Code,l.Lots,date(l.Date),price(l.Entry,l.Scale),price(l.Price,l.Scale),money(l.Adjustment),money(l.PnL),...(live?[l.TradeTime]:[])]))),
    block(title('Запас до нарушения'),
-    grid(['Контракт','ГО, %','ГО, ₽','Расход, ₽','Безубыток','Цена НПР2 ≈ 0'],z.Legs.map(l=>[l.Code,fmt(l.Rate/10000),money(l.Margin),money(l.Funding),price(l.BreakEven),l.Critical>0?(l.CriticalUp?'↑ ':'↓ ')+price(l.Critical):'—'])),
+    grid(['Контракт','ГО, %','ГО, ₽','Расход, ₽','Безубыток','Цена НПР2 ≈ 0'],z.Legs.map(l=>[l.Code,fmt(l.Rate/10000),money(l.Margin),money(l.Funding),price(l.BreakEven,l.Scale),l.Critical>0?(l.CriticalUp?'↑ ':'↓ ')+price(l.Critical,l.Scale):'—'])),
     hint('Порог для каждой позиции рассчитан при неизменных остальных ценах, ставках и фандинге. Стрелка показывает опасное направление. Прочерк означает отсутствие положительного порога. Суммы «До нормы» — пополнение для достижения нуля.')));
   const area=el('div'),toggle=fold('Стресс-тест открытых позиций',area);
   toggle.ontoggle=()=>{if(toggle.open&&!area.childElementCount)stressPanel(area,book,quotes,z)};
   dst.append(toggle);
   const level=a.NPR2<0?2:a.NPR1<0?1:0;
-  $('warning').textContent=level?'Валютный сценарий · '+date(z.Date)+' · расчётный НПР'+level+' ниже нуля. Проверьте счёт у брокера.':'';
+  $('warning').textContent=level?'Открытые позиции · '+date(z.Date)+' · расчётный НПР'+level+' ниже нуля. Проверьте счёт у брокера.':'';
   $('warning').hidden=!level;
   if($('notify').checked&&level>notified)api.Alert(level).catch(()=>bookMsg('Windows не приняла уведомление. Проверьте предупреждение в приложении.'));
   notified=level;
@@ -417,7 +412,7 @@ async function renderBook(){
   $('markStamp').textContent='Оценка недоступна';
   bookMsg(explain(e)+(live?' Можно выбрать «По итогам дня» для отдельной оценки.':' Проверьте наличие истории и ставок.'));
   $('warning').hidden=!$('notify').checked;
-  $('warning').textContent='Валютный сценарий · не удалось обновить оценку. Проверьте данные.';
+  $('warning').textContent='Открытые позиции · не удалось обновить оценку. Проверьте данные.';
 
  }
 }

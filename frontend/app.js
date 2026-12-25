@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const fmt = n => Number(n).toLocaleString('ru-RU');
-const money = k => (k/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const money = k => (k===0?0:k/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
 const pct = (n,total) => total ? (100*n/total).toFixed(2).replace('.',',')+'%' : '—';
 const date = d => d ? d.split('-').reverse().join('.') : '—';
 const defaults = {USDRUBF:15, EURRUBF:15, CNYRUBF:8};
@@ -15,7 +15,7 @@ const el = (tag,text,classes) => {
 const explain = e=>String(e?.message || e);
 const key='moex-risks-v1';
 const initial = () => ({
-  mode:'pct', pct:20, rub:100000, level:'FIX', from:'2022-12-05', to:'',
+  mode:'pct', pct:20, rub:100000, level:'FULL', fixedStep:false, from:'2022-12-05', to:'',
   horizon:15, max:250, common:false,
   positions:[{code:'USDRUBF',dir:1,lots:1,rate:15}]
 });
@@ -23,7 +23,7 @@ let cfg=initial(), api, statusInfo, result, configUsed, view='year', page=0, bus
 let requestId=0, timer, progressTimer, highlight=null;
 try{
   const saved=JSON.parse(localStorage.getItem(key));
-  if(saved?.positions?.length && saved.positions.every(p=>codes.includes(p.code))) cfg=saved;
+  if(saved?.positions?.length && saved.positions.every(p=>typeof p.code==='string'&&p.code.length<=100&&[1,-1].includes(p.dir))) cfg=saved;
 }catch{ /* Local storage may be unavailable in a restricted webview. */ }
 
 function tabs(id,value){
@@ -54,10 +54,7 @@ function renderPositions(){
   const dst=$('positions'); dst.replaceChildren();
   cfg.positions.forEach((p,i)=>{
     const row=el('div',undefined,'position'),head=el('div',undefined,'line');
-    const choices=codes.filter(s=>!cfg.positions.some(x=>x!==p&&x.code===s));
-    const ticker=options(choices.map(s=>[s,s]),p.code,s=>{
-      p.code=s;p.rate=defaults[s];renderPositions();queue();
-    },'Контракт');
+    const ticker=seriesButton(p,cfg.positions,()=>{renderPositions();queue()});
     const direction=options([['1','Лонг'],['-1','Шорт']],String(p.dir),v=>{
       p.dir=+v; direction.classList.toggle('short',p.dir<0);queue();
     },'Направление');
@@ -72,14 +69,14 @@ function renderPositions(){
     const fields=el('div',undefined,'pair');
     fields.append(numeric('Контракты',p.lots,1,statusInfo.MaxLots,1,v=>{p.lots=v;queue()}));
     if(cfg.level==='FIX'){
-      fields.append(numeric('Ставка, %',p.rate,0.0001,100,'any',v=>{p.rate=v;queue()}));
+      fields.append(numeric('Ставка, %',p.rate??"",0.0001,500,'any',v=>{p.rate=v;queue()}));
     }else{
       const info=el('label','Источник');
       info.append(el('div','MR1 · ISS'));fields.append(info);
     }
-    row.append(head,fields);dst.append(row);
+    row.append(head,describe(p,cfg.level),fields);dst.append(row);
   });
-  $('add').hidden=cfg.positions.length===codes.length;
+  $('add').hidden=codes.every(k=>cfg.positions.some(p=>p.code===k));
   $('ratesNote').hidden=cfg.level==='FIX';
   $('ratesNote').replaceChildren();
 }
@@ -118,17 +115,17 @@ function params(){
   if(Math.abs(Math.round(amt*100)-amt*100)>Math.max(0.0001,amt*100*Number.EPSILON))throw Error('Для капитала допустимо до двух знаков после запятой.');
   const positions=cfg.positions.map(p=>{
     if(!Number.isInteger(p.lots)||p.lots<1||p.lots>statusInfo.MaxLots)throw Error('Укажите от 1 до '+fmt(statusInfo.MaxLots)+' целых контрактов на инструмент.');
-    if(cfg.level==='FIX'&&(!Number.isFinite(p.rate)||p.rate<0.0001||p.rate>100))throw Error('Ставка должна быть больше 0 и не выше 100%.');
+    if(cfg.level==='FIX'&&(!Number.isFinite(p.rate)||p.rate<0.0001||p.rate>500))throw Error('Ставка должна быть больше 0 и не выше 500%.');
     if(cfg.level==='FIX'&&Math.abs(Math.round(p.rate*10000)-p.rate*10000)>0.0001)throw Error('Для ставки допустимо до четырёх знаков после запятой.');
     return {Code:p.code,Lots:p.lots*p.dir,PPM:Math.round(p.rate*10000)||0};
   });
   return {Positions:positions,Level:cfg.level,From:cfg.from,To:cfg.to,
     Cash:cfg.mode==='rub'?Math.round(amt*100):0, DepositBP:cfg.mode==='pct'?Math.round(amt*100):0,
-    Horizon:cfg.horizon,Max:cfg.max,Common:cfg.common};
+    Horizon:cfg.horizon,Max:cfg.max,Common:cfg.common,FixedStep:!!cfg.fixedStep};
 }
 function queue(){
   const id=++requestId;
-  invalidateExtra();scheduleRates();
+  invalidateExtra();scheduleSelection();researchNotes();
   $('cashLabel').hidden=cfg.mode!=='rub'||!Number.isFinite(cfg.rub)||cfg.rub<1000||cfg.rub>statusInfo.MaxCash/100;
   if(!$('cashLabel').hidden)$('cashLabel').textContent=fmt(cfg.rub)+' ₽';
   $('lots').textContent=fmt(cfg.positions.reduce((s,p)=>s+(p.lots||0),0))+' контр.';
@@ -144,7 +141,7 @@ function queue(){
       render();
     }catch(err){
       if(id!==requestId)return;
-      result=null;$('extra').replaceChildren();
+      result=null;$('extra').replaceChildren();$('ratesNote').replaceChildren();$('range').textContent='Проверьте данные выбранных серий';$('asof').textContent='Нет расчёта';$('dataDot').classList.add('warn');
       $('invalid').textContent=explain(err);$('invalid').hidden=false;$('result').hidden=true;
     }
   },110);
@@ -182,6 +179,7 @@ function render(){
   $('safe').textContent=fmt(p.Base-p.First);
   $('only1').textContent=fmt(p.First-p.Second);
   $('both').textContent=fmt(p.Second);
+  if(r.Sessions>1&&r.Sessions<=configUsed.Max)$('sample').textContent+=' Длина истории ограничивает график до '+fmt(r.Sessions-1)+' торг. дн.';
   const margin=p.Base+p.Unfunded
     ? 'Модельное ГО на входе по полным периодам до проверки капитала — '+money(r.MinEntryMargin)+(r.MaxEntryMargin!==r.MinEntryMargin?'–'+money(r.MaxEntryMargin):'')+' ₽. '
     : '';
@@ -200,6 +198,13 @@ function render(){
   }else if(r.Rates.FirstGap&&p.Missing){
     reason='Ставки есть не за все сессии. В частотах учтены только входы с полными данными за весь срок.';
   }
+  const coverage=cfg.positions.map(x=>statusInfo.Quotes.find(q=>q.Code===x.code)).filter(Boolean);
+  if(p.Missing||!r.Sessions){
+    const lack=coverage.filter(x=>x.FactorGaps&&!cfg.fixedStep).map(x=>x.Code);
+    const div=coverage.filter(x=>x.AdjustGaps).map(x=>x.Code);
+    if(lack.length)reason+=' В истории '+lack.join(', ')+' есть дни без оценки шага. Доступен отдельный сценарий с фиксированным шагом.';
+    if(div.length)reason+=' Проверьте дивидендные поправки для '+div.join(', ')+'.';
+  }
   $('invalid').hidden=!reason;$('invalid').textContent=reason;
   const noData=!r.Curve.some(point=>point.Base);
   $('plot').classList.toggle('empty',noData);
@@ -207,12 +212,13 @@ function render(){
   plot();renderTable();renderSection();
 }
 
+function chartLimit(requested,sessions){return Math.max(1,Math.min(requested,sessions-1))}
 function plot(){
   if(!result||!configUsed)return;
   const svg=$('chart'),w=svg.clientWidth,h=svg.clientHeight;
   if(!w||!h)return;
-  const l=46,r=w-17,t=12,b=h-27,data=result.Curve,max=data.length;
-  const x=d=>l+(r-l)*(d-1)/(max-1);
+  const l=46,r=w-17,t=12,b=h-27,max=chartLimit(result.Curve.length,result.Sessions),data=result.Curve.slice(0,max);
+  const x=d=>max===1?(l+r)/2:l+(r-l)*(d-1)/(max-1);
   const peak=Math.max(...data.map(p=>p.Base?100*p.First/p.Base:0));
   const ceiling=[5,10,20,25,50,75,100].find(v=>v>=peak)||100;
   const y=v=>b-(b-t)*v/ceiling;
@@ -236,12 +242,12 @@ function plot(){
     line(l,y(value),r,y(value),'#e3eaf3');
     label(l-8,y(value)+4,value+'%','end');
   }
-  const step=[1,2,5,10,15,20,25,30,50,100,125,200,250].find(n=>max%n===0&&n>=(max-1)*53/(r-l))||250;
-  label(l,b+20,'1');
+  const step=[1,2,5,10,15,20,25,30,50,100,125,200,250].find(n=>n>=(max-1)*53/(r-l))||250;
+  label(x(1),b+20,'1');
   for(let d=step;d<max;d+=step){
     if(x(d)-l>24 && r-x(d)>35)label(x(d),b+20,d);
   }
-  label(r,b+20,max);
+  if(max>1)label(r,b+20,max);
   const series=[['First','#245bec'],['Second','#d6502e']];
   for(const [key,color] of series){
     let d='',pen=false;
@@ -250,6 +256,7 @@ function plot(){
       d+=(pen?'L':'M')+x(p.Day).toFixed(2)+' '+y(p[key]*100/p.Base).toFixed(2);
       pen=true;
     }
+    if(max===1&&data[0].Base)node('circle',{cx:x(1),cy:y(data[0][key]*100/data[0].Base),fill:color,r:3});
     node('path',{d,fill:'none',stroke:color,'stroke-width':2.7,'stroke-linecap':'round','stroke-linejoin':'round'});
   }
   const rule=line(0,t,0,b,'#7c90ae');rule.setAttribute('stroke-dasharray','4 4');
@@ -257,6 +264,7 @@ function plot(){
   const tip=$('tip');
   function mark(d,hover){
     const p=data[d-1];const xx=x(d);
+    if(!p){rule.setAttribute('x1',-20);rule.setAttribute('x2',-20);points.forEach(c=>c.setAttribute('cy',-20));tip.hidden=true;return}
     rule.setAttribute('x1',xx);rule.setAttribute('x2',xx);
     series.forEach(([key],i)=>{
       points[i].setAttribute('cx',xx);
@@ -405,11 +413,11 @@ function help(){
     el('h3','Открытые позиции и стресс-тест'),
     el('p','История учитывает начисления после входа по последний опубликованный день в базе. LAST — отдельная оценка по последним сделкам. Ставка ISS берётся за дату оценки по состоянию на время снимка ISS. Критическая цена меняет один инструмент при неизменных ставках, накопленном фандинге и остальных ценах. В стресс-тесте задаётся одновременный сдвиг цен и ставок и дополнительный фандинг на основе последнего дня.'),
     el('h3','Условия входа'),
-    el('p','В выбранный день сразу открываются все позиции по расчётным ценам. Один контракт соответствует 1 000 единиц валюты. Капитал задаётся в рублях либо как процент от суммы абсолютных номиналов. В последнем случае он меняется с датой входа.'),
+    el('p','В выбранный день сразу открываются все позиции по расчётным ценам. Используются только отдельные серии RFUD. Позиции не переносятся на следующую экспирацию. Капитал задаётся в рублях либо как процент от суммы абсолютных номиналов. В последнем случае он меняется с датой входа.'),
     el('h3','Маржа и фандинг'),
-    el('p','Маржа позиции равна абсолютному количеству контрактов × 1 000 × текущая расчётная цена × ставка. Используется ваша постоянная ставка или MR1 за конкретный день. Берётся последняя запись ISS не позднее 23:59:59 торговой даты.'),
+    el('p','Маржа позиции равна абсолютному количеству контрактов × стоимость пункта × расчётная цена × ставка. Стоимость пункта в режиме снимка равна STEPPRICE / MINSTEP и фиксируется на весь расчёт. Дневная оценка использует только значения соответствующей сессии. Для трёх валютных вечников стоимость пункта равна 1 000 ₽. Используется ваша постоянная ставка или MR1 за конкретный день. Берётся последняя запись ISS не позднее 23:59:59 торговой даты.'),
     el('p','«ISS · Вся история» объединяет базовую MR1 из limits до 01.04.2025 и MR1 для КПУР из rclimits с 01.04.2025. Источник меняется в день перехода даже для уже открытой позиции. Ранний период моделируется по базовой ставке без присвоения категории. Для отдельных категорий расчёт начинается с 01.04.2025. Счётчики под выбором ставки показывают сессии, в которых она известна для всех позиций. Пропуски не заполняются.'),
-    el('p','Фандинг начисляется со следующей сессии. Дневной результат равен количеству со знаком × 1 000 × (изменение расчётной цены − SWAPRATE). Положительная ставка уменьшает средства лонга. Отсутствие значения исключает затронутые периоды, ноль допустим.'),
+    el('p','По вечным контрактам фандинг начисляется со следующей сессии. Дневной результат равен количеству со знаком × (изменение расчётной цены × стоимость пункта дня − SWAPRATE × лот + дивидендная поправка на контракт). По BTCUSDF и ETHUSDF множитель фандинга равен единице. Для обычных серий фандинг не применяется. Положительная ставка уменьшает средства лонга. Отсутствие значения исключает затронутые периоды, ноль допустим.'),
     el('p','НПР1 равен средствам минус сумма модельного ГО. Для НПР2 вычитается половина этой суммы. Условие события строго ниже нуля. Нет корректировок за концентрацию, межконтрактных скидок, комиссий, пополнений, заявок и фактического исполнения брокером. Результат оценочный, особенно для крупных позиций.'),
     el('h3','Выборка'),
     el('p','Каждая дата входа задаёт один сценарий. Срок N означает N следующих сессий после входа. «Конец срока» показывает дату последней проверки. Возможные даты выхода отдельно не перебираются. В знаменателе все входы, для которых достаточно стартовых средств и известны данные на весь срок. В числителе входы с нарушением хотя бы в одну из этих сессий. Одна дата может попасть в оба числителя. Соседние периоды перекрываются.'),
@@ -418,9 +426,10 @@ function help(){
 }
 function sources(){
   const tbl=el('table');
-  table(tbl,['Контракт','Начало','Последняя дата','Сессии','Неполные строки'],
-    statusInfo.Quotes.map(q=>[q.Code,date(q.First),date(q.Last),q.Count,q.Gaps]));
-  modal('Источники и обновление · 0.5.0',sourceStatus(),el('h3','Дневные данные валютной модели'),tbl,
+  table(tbl,['Контракт','Начало','По дату','Дней','Цена / фандинг¹','Шаг¹','Дивиденды¹'],
+    [...statusInfo.Quotes].sort((a,b)=>a.Code.localeCompare(b.Code)).map(q=>[q.Code,date(q.First),date(q.Last),q.Count,q.Gaps,q.FactorGaps||0,q.AdjustGaps||0]));
+  modal('Источники и обновление · 0.6.0',sourceStatus(),pair('Серий для анализа, включая сохранённые',fmt(codes.length)),el('h3','Дневные данные в кэше'),tbl,
+   hint('¹ Число сессий с пропусками по каждому виду данных. Для новой серии история загружается при выборе в анализе или добавлении вечного контракта в журнал.'),
    pair('Дат с базовой MR1 до 01.04.2025 · limits',fmt(statusInfo.BaseRates)),
    pair('Дат со ставками по категориям с 01.04.2025 · rclimits',fmt(statusInfo.Rates)),
    hint('Здесь учтены даты хотя бы с одной ставкой. Покрытие по выбранным позициям указано в разделе «Анализ риска». Недостающие ставки запрашиваются автоматически. История загружается по вчерашнее число по Москве. Данные портфеля хранятся локально.'));
@@ -430,37 +439,7 @@ function notice(text,kind=''){
   $('notice').textContent=text;
   $('notice').hidden=!text;
 }
-let rateTimer,rateRequest='',queuedRates=false;
-function scheduleRates(){
- clearTimeout(rateTimer);
- if(cfg.level==='FIX')return;
- rateTimer=setTimeout(()=>{
-   const k=[cfg.level,cfg.from,cfg.to,statusInfo.Until].join('|');
-   if(k===rateRequest)return;
-   if(busy){queuedRates=true;return}
-   rateRequest=k;sync(cfg.level==='FULL'?'fullRates':'rates');
- },640);
-}
-async function sync(kind){
- if(busy)return;
- busy=true;
- const {from,to}=cfg;
- notice(kind==='quotes'?'Обновление дневных данных ISS…':'Проверяем ставки ISS за выбранный период…','progress');
- progressTimer=setInterval(async()=>{
-  try{const msg=await api.Progress();if(busy&&msg)notice(msg,'progress')}catch{}
- },700);
- try{
-  if(kind==='quotes')await api.Sync(kind,'','');
-  else await api.Sync(kind,from,to);
-  if(kind==='quotes'&&needsRates())await api.Sync('recent','','');
-  notice('');
- }catch(e){notice('Дневные данные · '+explain(e)+'. Повторим автоматически.')}
- finally{
-  clearInterval(progressTimer);busy=false;
-  try{statusInfo=await api.Status();refreshSources();queue();refreshBookAfterSync();if(kind==='quotes')await revalue()}catch(e){notice(explain(e))}
-  if(queuedRates){queuedRates=false;scheduleRates()}
- }
-}
+let rateTimer;
 async function boot(){
   api=window.go?.main?.App;
   if(!api){notice('Откройте приложение MOEX Risks. Прямому запуску HTML недоступна локальная база.');return}
@@ -468,16 +447,14 @@ async function boot(){
   $('help').onclick=help;$('data').onclick=sources;
   $('modal').querySelector('.close').onclick=()=>$('modal').close();
 
-  initTools();
+  await getUniverse();initTools();
 
   $('reset').onclick=()=>{cfg=initial();orders=defaultOrders();view='year';$('filter').value='all';controls()};
   tabHandler('mode',value=>{cfg.mode=value;controls()});
   tabHandler('max',value=>{cfg.max=+value;cfg.horizon=Math.min(cfg.horizon,cfg.max);controls()});
   tabHandler('view',value=>{view=value;tabs('view',view);page=0;renderTable()});
-  $('add').onclick=()=>{
-    const code=['CNYRUBF','EURRUBF','USDRUBF'].find(s=>!cfg.positions.some(p=>p.code===s));
-    if(code){cfg.positions.push({code,lots:1,dir:1,rate:defaults[code]});renderPositions();queue()}
-  };
+  $('add').onclick=()=>chooseSeries(cfg.positions,null,k=>{cfg.positions.push(freshLeg(k));renderPositions();queue()});
+  $('fixedStep').onchange=e=>{cfg.fixedStep=e.target.value==='fixed';queue()};
   $('cash').oninput=e=>{cfg[cfg.mode]=e.target.valueAsNumber;queue()};
   $('level').onchange=e=>{cfg.level=e.target.value;renderPositions();queue()};
   $('horizon').oninput=e=>setDay(e.target.valueAsNumber||0);
@@ -497,9 +474,7 @@ async function boot(){
   $('prev').onclick=()=>{page--;renderTable()};
   $('next').onclick=()=>{page++;renderTable()};
   new ResizeObserver(plot).observe($('chart'));
-  controls();
-  await initDesk();
-  sync('quotes');
-  setInterval(()=>{if(!busy){rateRequest='';sync('quotes')}},30*60000);
+  await initDesk();controls();scheduleSelection(true);
+  setInterval(()=>{if(!busy)scheduleSelection(true)},30*60000);
 }
 window.addEventListener('load',()=>boot().catch(err=>{$('syncAlert').hidden=false;$('syncAlert').textContent=explain(err)}));

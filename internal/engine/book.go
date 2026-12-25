@@ -4,13 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 )
 
 // An empty Open list means a hypothetical entry at the last daily fixing.
 type Book struct {
+	Quoted []float64 // user entry quotes in exchange units, normalized by App.Value
 	Config Config
 	Open   []Trade
 }
@@ -24,12 +24,13 @@ type Shock struct {
 	Days                        int
 }
 type Mark struct {
-	Code, Date, TradeTime, Stamp                                string
-	Lots                                                        int
-	Entry, Price, Rate, LastFunding, Funding, Move, Margin, PnL int64
-	BreakEven, Critical                                         float64
-	CriticalUp                                                  bool
-	ShockPrice, ShockMargin, ShockPnL                           int64
+	Scale                                                                   float64 // reference kopecks per quoted point
+	Code, Date, TradeTime, Stamp                                            string
+	Lots                                                                    int
+	Entry, Price, Rate, LastFunding, Funding, Adjustment, Move, Margin, PnL int64
+	BreakEven, Critical                                                     float64
+	CriticalUp                                                              bool
+	ShockPrice, ShockMargin, ShockPnL                                       int64
 }
 type Account struct {
 	Gross, Cash, Move, Funding, PnL, Equity, Margin, NPR1, NPR2, ToInitial, ToMinimum int64
@@ -42,6 +43,20 @@ type Assessment struct {
 	Now, Then         Account
 }
 
+func (a *Account) add(gross, margin, move, cost int64) error {
+	if !within(gross) || !within(margin) || !within(move) || !within(cost) || !within(move-cost) {
+		return errRange
+	}
+	a.Gross += gross
+	a.Margin += margin
+	a.Move += move
+	a.Funding += cost
+	if !within(a.Gross) || !within(a.Margin) || !within(a.Move) || !within(a.Funding) {
+		return errRange
+	}
+	return nil
+}
+
 func (a *Account) finish(cash int64) error {
 	a.Cash = cash
 	a.PnL = a.Move - a.Funding
@@ -50,8 +65,8 @@ func (a *Account) finish(cash int64) error {
 	a.NPR2 = a.Equity - (a.Margin+1)/2
 	a.ToInitial = max(0, -a.NPR1)
 	a.ToMinimum = max(0, -a.NPR2)
-	if cash < 1 || max(a.Gross, a.Margin, a.Equity, a.PnL, a.Funding, -a.Funding, -a.PnL, -a.NPR1) > 1<<52-1 {
-		return errors.New("сумма вне точного диапазона расчёта")
+	if cash < 1 || !within(cash) || !within(a.PnL) || !within(a.Equity) || !within(a.NPR1) || !within(a.NPR2) {
+		return errRange
 	}
 	a.Return = float64(a.PnL) * 100 / float64(cash)
 	return nil
@@ -70,21 +85,23 @@ func (m *Mark) stress(x Shock, then *Account) error {
 		return errors.New("цена после шока слишком мала")
 	}
 	qty := int64(m.Lots)
+	if !fitsProduct(m.ShockPrice, qty) {
+		return errRange
+	}
 	gross := max(qty, -qty) * m.ShockPrice
 	m.ShockMargin = roundedShare(gross, rate, 1_000_000)
-	move := (m.ShockPrice - m.Entry) * qty
+	move := (m.ShockPrice-m.Entry)*qty + m.Adjustment
 	f := m.LastFunding
 	extra := roundedShare(max(f, -f), x.FundingBP, 10000)
 	if f < 0 {
 		extra = -extra
 	}
-	cost := m.Funding + extra*qty*int64(x.Days)
+	if !fitsProduct(extra, qty*int64(x.Days)) {
+		return errRange
+	}
+	cost := m.Funding + extra*(qty*int64(x.Days))
 	m.ShockPnL = move - cost
-	then.Gross += gross
-	then.Margin += m.ShockMargin
-	then.Move += move
-	then.Funding += cost
-	return nil
+	return then.add(gross, m.ShockMargin, move, cost)
 }
 
 // Assess marks an open book. Intraday LAST is never substituted for a
@@ -101,19 +118,14 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 	if actual && (len(b.Open) != n || c.Cash < 1 || c.DepositBP != 0) || z.Live && (!actual || len(quotes) != n) || len(shocks) > 0 && len(shocks) != n {
 		return z, errors.New("несогласованный состав портфеля")
 	}
-	daily := map[string]map[string]market.Bar{}
-	var dates []string
-	for _, bar := range data.Bars {
-		if !actual && (bar.Date < c.From || c.To != "" && bar.Date > c.To) {
-			continue
-		}
-		if daily[bar.Date] == nil {
-			daily[bar.Date] = map[string]market.Bar{}
-			dates = append(dates, bar.Date)
-		}
-		daily[bar.Date][bar.Code] = bar
+	specs, err := c.contracts(data)
+	if err != nil {
+		return z, err
 	}
-	sort.Strings(dates)
+	daily, dates, err := calendar(data, specs, c.From, c.To, actual)
+	if err != nil {
+		return z, err
+	}
 	if len(dates) > 0 {
 		z.FundedUntil = dates[len(dates)-1]
 	}
@@ -128,7 +140,17 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 		return z, errors.New("категории доступны с 01.04.2025")
 	}
 	for i, p := range c.Positions {
-		m := Mark{Code: p.Code, Lots: p.Lots, Rate: p.PPM}
+		spec := specs[p.Code]
+		if z.Date < spec.FirstDay {
+			return z, fmt.Errorf("%s · оценка раньше начала торгов %s", p.Code, spec.FirstDay)
+		}
+		if !spec.Perpetual && z.Date > spec.Expiry {
+			return z, fmt.Errorf("%s · последний день торгов %s, оценка за %s недоступна", p.Code, spec.Expiry, z.Date)
+		}
+		if _, ok := data.Moves[p.Code]; ok {
+			return z, fmt.Errorf("%s · для текущей оценки нужна единая стоимость шага", p.Code)
+		}
+		m := Mark{Code: p.Code, Lots: p.Lots, Rate: p.PPM, Scale: spec.Scale}
 		d := daily[z.FundedUntil][p.Code]
 		if z.Live {
 			q := quotes[i]
@@ -147,18 +169,21 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 			}
 			m.Price = *d.Price
 			if c.Level != "FIX" {
-				m.Rate = RateAt(data.Rates, p.Code, c.Level, z.Date, z.Date+" 23:59:59")
+				m.Rate = RateAtAsset(data.Rates, spec.Asset, c.Level, z.Date, z.Date+" 23:59:59")
 			}
 		}
-		if m.Price < 1 || m.Price > 100_000_000 || m.Rate < 1 || m.Rate > 5_000_000 {
+		if m.Price < 1 || m.Rate < 1 || m.Rate > 5_000_000 {
 			return z, fmt.Errorf("нет цены или ставки %s за %s, обновите данные", p.Code, z.Date)
 		}
 		m.Date = z.Date
 		m.Entry = m.Price
 		qty := int64(p.Lots)
+		if !fitsProduct(m.Price, qty) {
+			return z, errRange
+		}
 		if actual {
 			t := b.Open[i]
-			if t.Code != p.Code || !market.Date(t.Date) || t.Date < market.First || t.Date > z.Date || t.Price <= 0 || t.Price > 100_000_000 {
+			if t.Code != p.Code || !market.Date(t.Date) || t.Date < max(market.First, spec.FirstDay) || t.Date > z.Date || t.Price <= 0 || !fitsProduct(t.Price, qty) {
 				return z, fmt.Errorf("проверьте вход %s и дату оценки %s", p.Code, z.Date)
 			}
 			if t.Date != z.Date || !z.Live {
@@ -172,25 +197,49 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 				if day <= t.Date {
 					continue
 				}
+				if adjustments := data.Adjustments[p.Code]; adjustments != nil {
+					v, ok := adjustments[day]
+					if !ok {
+						return z, fmt.Errorf("%s · пропуск дивидендной поправки %s", p.Code, day)
+					}
+					if !fitsProduct(v, qty) {
+						return z, errRange
+					}
+					m.Adjustment += qty * v
+					if !within(m.Adjustment) {
+						return z, errRange
+					}
+				}
 				f := daily[day][p.Code].Funding
-				if f == nil || *f > 100_000_000 || *f < -100_000_000 {
+				if f == nil {
 					return z, fmt.Errorf("%s · пропуск фандинга %s", p.Code, day)
 				}
+				if !fitsProduct(*f, qty) {
+					return z, errRange
+				}
 				m.Funding += qty * *f
+				if !within(m.Funding) {
+					return z, errRange
+				}
 			}
 		}
 		if d.Funding != nil {
+			if !within(*d.Funding) {
+				return z, errRange
+			}
 			m.LastFunding = *d.Funding
 		}
-		m.Move = qty * (m.Price - m.Entry)
+		m.Move = qty*(m.Price-m.Entry) + m.Adjustment
 		m.PnL = m.Move - m.Funding
-		m.BreakEven = float64(m.Entry) + float64(m.Funding)/float64(qty)
+		m.BreakEven = float64(m.Entry) + float64(m.Funding-m.Adjustment)/float64(qty)
 		gross := m.Price * max(qty, -qty)
 		m.Margin = roundedShare(gross, m.Rate, 1_000_000)
-		z.Now.Gross += gross
-		z.Now.Margin += m.Margin
-		z.Now.Move += m.Move
-		z.Now.Funding += m.Funding
+		if math.Abs(m.BreakEven) > exact {
+			return z, errRange
+		}
+		if err := z.Now.add(gross, m.Margin, m.Move, m.Funding); err != nil {
+			return z, err
+		}
 		if len(shocks) > 0 {
 			if d.Funding == nil && shocks[i].Days > 0 {
 				return z, fmt.Errorf("%s · нет последнего фандинга", p.Code)
@@ -228,11 +277,19 @@ func Assess(data market.Data, b Book, quotes []market.Quote, shocks []Shock) (As
 
 // RateAt caps the day's rates at the timestamp of the market snapshot.
 func RateAt(rates []market.Rate, code, level, day, stamp string) int64 {
+	return RateAtAsset(rates, market.Assets[code], level, day, stamp)
+}
+
+// RateAtAsset takes the exchange's ASSETCODE, never a guessed contract prefix.
+func RateAtAsset(rates []market.Rate, asset, level, day, stamp string) int64 {
+	if asset == "" {
+		return 0
+	}
 	level = market.RateLevel(level, day)
 	cutoff := min(stamp, day+" 23:59:59")
 	var chosen market.Rate
 	for _, r := range rates {
-		if r.Date == day && r.Asset == market.Assets[code] && r.Level == level && r.Usable() && r.Stamp <= cutoff && r.Stamp > chosen.Stamp {
+		if r.Date == day && r.Asset == asset && r.Level == level && r.Usable() && r.Stamp <= cutoff && r.Stamp > chosen.Stamp {
 			chosen = r
 		}
 	}

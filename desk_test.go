@@ -161,3 +161,43 @@ func TestMarketReplacesLargerHistoricalArchive(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+
+func TestMaturedSeriesKeepsClosedEstimateOnly(t *testing.T) {
+	dir := t.TempDir()
+	a, e := openApp(dir, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	k := "forts/RFUD/XZ5"
+	closing := market.Instrument{Segment: "forts", Code: "XZ5", Key: k, Asset: "X", Board: "RFUD", FirstDay: "2025-09-01", Date: "2025-12-17", Expiry: "2025-12-18", Step: val64(.5), Tick: val64(2), Price: val64(100)}
+	a.source = deskMock{data: market.Snapshot{Day: closing.Date, Items: []market.Instrument{closing}}}
+	if _, err := a.PollMarket(); err != nil {
+		t.Fatal(err)
+	}
+	r, e := a.SaveRegister(market.Register{Cash: 1000, Operations: []market.Operation{{Key: k, Lots: 2, Price: 110, Day: "2025-12-10"}, {Key: k, Lots: -2, Price: 100, Day: "2025-12-16"}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	a.source = deskMock{data: market.Snapshot{Day: "2025-12-19", Items: []market.Instrument{{Key: "forts/RFUD/XH6", Code: "XH6"}}}}
+	if _, err := a.PollMarket(); err != nil {
+		t.Fatal(err)
+	}
+	a.db.Close()
+	a, e = openApp(dir, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer a.db.Close()
+	v, err := a.Holdings()
+	if err != nil || v.Closed == nil || *v.Closed != -80 || v.Equity == nil || *v.Equity != 920 || len(a.Catalogue().Items) != 1 {
+		t.Fatal(err, v)
+	}
+	r.Operations = r.Operations[:1]
+	if _, err := a.SaveRegister(r); err != nil {
+		t.Fatal(err)
+	}
+	v, err = a.Holdings()
+	if err != nil || v.Move != nil || v.Equity != nil || v.OpenCount != 1 {
+		t.Fatal(err, v)
+	}
+}

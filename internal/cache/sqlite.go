@@ -4,9 +4,10 @@ package cache
 import (
 	"database/sql"
 	"fmt"
+	"sort"
+
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 	_ "modernc.org/sqlite"
-	"sort"
 )
 
 type DB struct{ db *sql.DB }
@@ -26,7 +27,13 @@ func Open(path string) (*DB, error) {
  CREATE TABLE IF NOT EXISTS rates(
   session TEXT NOT NULL, asset TEXT NOT NULL, level TEXT NOT NULL,
   updated TEXT NOT NULL, ppm INTEGER NOT NULL,
-  PRIMARY KEY(session,asset,level,updated));`)
+  PRIMARY KEY(session,asset,level,updated));
+ CREATE INDEX IF NOT EXISTS rates_by_asset ON rates(asset,session);
+ CREATE TABLE IF NOT EXISTS rate_sessions(
+  session TEXT PRIMARY KEY, checked INTEGER NOT NULL, usable INTEGER NOT NULL);`)
+	if err == nil {
+		err = migrateRates(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -85,34 +92,6 @@ func (d *DB) SaveBars(code, from, to string, bars []market.Bar) error {
 	}
 	return tx.Commit()
 }
-func (d *DB) SaveRates(day string, rates []market.Rate) error {
-	if len(rates) == 0 {
-		return fmt.Errorf("пустой список ставок")
-	}
-	tx, err := d.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// A partial response for one asset must not erase the other stored series.
-	replaced := map[[2]string]bool{}
-	for _, r := range rates {
-		if r.Date != day || (day < market.CategoryStart && r.Level != market.BaseLevel) || (day >= market.CategoryStart && !market.Category(r.Level)) {
-			return fmt.Errorf("источник или дата ставки не соответствует запросу")
-		}
-		key := [2]string{r.Asset, r.Level}
-		if !replaced[key] {
-			if _, err = tx.Exec("DELETE FROM rates WHERE session=? AND asset=? AND level=?", day, r.Asset, r.Level); err != nil {
-				return err
-			}
-			replaced[key] = true
-		}
-		if _, err = tx.Exec("INSERT INTO rates VALUES(?,?,?,?,?)", day, r.Asset, r.Level, r.Stamp, r.PPM); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
 func (d *DB) Read() (market.Data, error) {
 	var data market.Data
 	tx, err := d.db.Begin()
@@ -135,29 +114,28 @@ func (d *DB) Read() (market.Data, error) {
 	if err = q.Err(); err != nil {
 		return data, err
 	}
-	rs, err := tx.Query("SELECT session,asset,level,updated,ppm FROM rates")
+	// Keep the legacy currency view small even with years of RFUD rates.
+	assets := make([]string, 0, len(market.Codes))
+	for _, code := range market.Codes {
+		assets = append(assets, market.Assets[code])
+	}
+	data.Rates, err = readRates(tx, assets, "", "")
 	if err != nil {
-		return data, err
-	}
-	defer rs.Close()
-	for rs.Next() {
-		var r market.Rate
-		if err = rs.Scan(&r.Date, &r.Asset, &r.Level, &r.Stamp, &r.PPM); err != nil {
-			return data, err
-		}
-		data.Rates = append(data.Rates, r)
-	}
-	if err = rs.Err(); err != nil {
 		return data, err
 	}
 	return data, tx.Commit()
 }
 
-// Needed returns newest dates first. Incomplete historical days can be retried.
+// Needed is the legacy currency-only download plan. Extra RFUD rates
+// cannot stand in for one of the required currency and category pairs.
 func Needed(data market.Data, from, to string) []string {
+	currencies := map[string]bool{}
+	for _, code := range market.Codes {
+		currencies[market.Assets[code]] = true
+	}
 	present := map[string]map[string]bool{}
 	for _, r := range data.Rates {
-		if !r.Usable() {
+		if !currencies[r.Asset] || !r.Usable() {
 			continue
 		}
 		if present[r.Date] == nil {
@@ -169,14 +147,14 @@ func Needed(data market.Data, from, to string) []string {
 	seen := map[string]bool{}
 	for _, b := range data.Bars {
 		day := b.Date
-		if seen[day] || day < market.First || day < from || to != "" && day > to {
+		if market.Assets[b.Code] == "" || seen[day] || day < market.First || day < from || to != "" && day > to {
 			continue
 		}
 		if day < market.CategoryStart {
 			if present[day][market.Assets[b.Code]+market.BaseLevel] {
 				continue
 			}
-		} else if len(present[day]) == len(market.Codes)*4 {
+		} else if len(present[day]) == len(currencies)*4 {
 			continue
 		}
 		seen[day] = true

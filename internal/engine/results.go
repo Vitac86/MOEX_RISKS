@@ -1,10 +1,9 @@
 package engine
 
 import (
+	"math"
 	"sort"
 	"time"
-
-	"github.com/Vitac86/MOEX_RISKS/internal/market"
 )
 
 func calendarDays(from, to string) int {
@@ -14,35 +13,42 @@ func calendarDays(from, to string) int {
 }
 
 type Fill struct {
-	Code                            string
-	Lots                            int
-	Open, Close, Funding, Move, PnL int64
-	BreakEven                       float64 // kopecks per contract
+	Scale                                       float64 // reference kopecks per quoted point
+	Code                                        string
+	Lots                                        int
+	Open, Close, Funding, Adjustment, Move, PnL int64
+	BreakEven                                   float64 // kopecks per contract
 }
 
-func fills(data market.Data, positions []Position, e Entry) []Fill {
-	out := make([]Fill, 0, len(positions))
-	for _, p := range positions {
-		f := Fill{Code: p.Code, Lots: p.Lots}
-		for _, b := range data.Bars {
-			if b.Code != p.Code || b.Date < e.Date || b.Date > e.Exit {
-				continue
+// Open, Close and BreakEven use the series reference scale for the UI.
+// Actual P&L always uses the individual daily increments, never a difference
+// of notionals converted at two different exchange rates.
+func (r replay) fills(positions []Position, start, exit int) ([]Fill, error) {
+	out := make([]Fill, len(positions))
+	for j, p := range positions {
+		a, b := r[start].legs[j], r[exit].legs[j]
+		f := Fill{Scale: a.scale, Code: p.Code, Lots: p.Lots, Open: int64(math.Round(float64(a.notional) * a.display)), Close: int64(math.Round(float64(b.notional) * b.display))}
+		q := int64(p.Lots)
+		for _, day := range r[start+1 : exit+1] {
+			unit := day.legs[j]
+			f.Move += unit.move * q
+			f.Funding += unit.funding * q
+			f.Adjustment += unit.adjustment * q
+			if !within(f.Move) || !within(f.Funding) || !within(f.Adjustment) {
+				return nil, errRange
 			}
-			if b.Date == e.Date {
-				f.Open = *b.Price
-				continue
-			}
-			if b.Date == e.Exit {
-				f.Close = *b.Price
-			}
-			f.Funding += *b.Funding * int64(p.Lots)
 		}
-		f.Move = (f.Close - f.Open) * int64(p.Lots)
 		f.PnL = f.Move - f.Funding
-		f.BreakEven = float64(f.Open) + float64(f.Funding)/float64(p.Lots)
-		out = append(out, f)
+		if !within(f.PnL) {
+			return nil, errRange
+		}
+		f.BreakEven = (float64(b.notional) - float64(f.PnL)/float64(q)) * b.display
+		if math.Abs(f.BreakEven) > exact {
+			return nil, errRange
+		}
+		out[j] = f
 	}
-	return out
+	return out, nil
 }
 
 type CountDate struct {

@@ -5,7 +5,6 @@ package engine
 import (
 	"errors"
 	"fmt"
-	"sort"
 
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 )
@@ -21,6 +20,7 @@ type Position struct {
 	PPM  int64
 }
 type Config struct {
+	FixedStep    bool // set by the UI, series conversion is selected before replay
 	Positions    []Position
 	Cash         int64  // fixed kopecks if DepositBP == 0
 	DepositBP    int64  // basis points of gross notional
@@ -79,95 +79,24 @@ func (c Config) validate() error {
 		return errors.New("добавьте хотя бы одну позицию")
 	}
 	for _, p := range c.Positions {
-		if market.Assets[p.Code] == "" || seen[p.Code] {
+		if p.Code == "" || seen[p.Code] {
 			return errors.New("по каждому фьючерсу задайте одну чистую позицию")
 		}
 		seen[p.Code] = true
 		if p.Lots == 0 || p.Lots > MaxLots || p.Lots < -MaxLots {
 			return fmt.Errorf("количество контрактов от 1 до %d на инструмент", MaxLots)
 		}
-		if c.Level == "FIX" && (p.PPM <= 0 || p.PPM > 1000000) {
-			return errors.New("ручная ставка должна быть больше 0 и не выше 100%")
+		if c.Level == "FIX" && (p.PPM <= 0 || p.PPM > 5_000_000) {
+			return errors.New("ручная ставка должна быть больше 0 и не выше 500%")
 		}
 	}
 	return nil
 }
 
-type session struct {
-	missingRate              string
-	date                     string
-	gross, net, margin, cost int64
-	priced, funded           bool
-}
-
-type rateKey struct{ date, asset string }
-
 // roundedShare computes round(value * factor / scale) for nonnegative
 // inputs. Splitting first keeps both products within int64 for large portfolios.
 func roundedShare(value, factor, scale int64) int64 {
 	return value/scale*factor + (value%scale*factor+scale/2)/scale
-}
-
-func prepare(data market.Data, c Config) []session {
-	if market.Category(c.Level) {
-		c.From = max(c.From, market.CategoryStart)
-	}
-	quotes := map[string]map[string]market.Bar{}
-	for _, b := range data.Bars {
-		if b.Date < c.From || c.To != "" && b.Date > c.To {
-			continue
-		}
-		if quotes[b.Date] == nil {
-			quotes[b.Date] = map[string]market.Bar{}
-		}
-		quotes[b.Date][b.Code] = b
-	}
-	rates := map[rateKey]market.Rate{}
-	for _, r := range data.Rates {
-		// End-of-date proxy. Never attach tomorrow's update to today's observation.
-		if !r.Usable() || r.Level != market.RateLevel(c.Level, r.Date) {
-			continue
-		}
-		key := rateKey{r.Date, r.Asset}
-		if r.Stamp > rates[key].Stamp {
-			rates[key] = r
-		}
-	}
-	days := make([]session, 0, len(quotes))
-	for date, byCode := range quotes {
-		s := session{date: date, priced: true, funded: true}
-		for _, p := range c.Positions {
-			b, exists := byCode[p.Code]
-			qty := int64(p.Lots)
-			abs := qty
-			if abs < 0 {
-				abs = -abs
-			}
-			ppm := p.PPM
-			if c.Level != "FIX" {
-				ppm = rates[rateKey{date, market.Assets[p.Code]}].PPM
-				if ppm == 0 && s.missingRate == "" {
-					s.missingRate = p.Code
-				}
-			}
-			if !exists || b.Price == nil || *b.Price <= 0 || *b.Price > 100000000 || ppm <= 0 || ppm > 5000000 {
-				s.priced = false
-				continue
-			}
-			notional := abs * *b.Price
-			s.gross += notional
-			s.net += qty * *b.Price
-			s.margin += roundedShare(notional, ppm, 1_000_000)
-			if b.Funding == nil || *b.Funding > 100000000 || *b.Funding < -100000000 {
-				s.funded = false
-			} else {
-				s.cost += qty * *b.Funding
-			}
-		}
-		days = append(days, s)
-	}
-	sort.Slice(days, func(i, j int) bool { return days[i].date < days[j].date })
-	return days
 }
 
 // Run counts every entry at most once per threshold and horizon. detail selects
@@ -176,10 +105,20 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 	if err := c.validate(); err != nil {
 		return Result{}, err
 	}
-	days := prepare(data, c)
+	history, err := prepare(data, c)
+	if err != nil {
+		return Result{}, err
+	}
+	days, err := history.price(c.Positions)
+	if err != nil {
+		return Result{}, err
+	}
 	out := Result{Curve: make([]Point, c.Max), Entries: []Entry{}, Path: []PathDay{}, Sessions: len(days)}
 	for i := range out.Curve {
 		out.Curve[i].Day = i + 1
+	}
+	if len(days) == 0 && detail != "" {
+		return Result{}, errors.New("для входа нет полного периода")
 	}
 	if len(days) == 0 {
 		return out, nil
@@ -218,7 +157,10 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			money = roundedShare(start.gross, c.DepositBP, 10_000)
 		}
 		entry := Entry{Date: start.date, Gross: start.gross, Capital: money, Min1: 1 << 62, Min2: 1 << 62}
-		var funding int64
+		if !within(money) {
+			return Result{}, errRange
+		}
+		var funding, move int64
 		selected := detail == start.date && n >= c.Horizon
 		// Requiring a complete trajectory even after a hit prevents selection bias.
 		for h := 1; h <= n; h++ {
@@ -240,7 +182,7 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			pt.Base++
 			today := days[i+h]
 			funding += today.cost
-			move := today.net - start.net
+			move += today.move
 			eq := money + move - funding
 			// Exact half-margin comparison, including odd kopecks.
 			n1 := eq - today.margin
@@ -249,11 +191,8 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			if twice < 0 && twice%2 != 0 {
 				n2--
 			}
-			// Very large cumulative funding can exceed the exact monetary
-			// range of the WebView even though the engine still fits int64.
-			const safe = 1<<52 - 1
-			if min(funding, eq, n1, n2) < -safe || max(funding, eq, n1, n2) > safe {
-				return Result{}, errors.New("сумма превышает точность отображения в копейках, уменьшите позицию или срок")
+			if !within(funding) || !within(move) || !within(move-funding) || !within(eq) || !within(n1) || !within(n2) {
+				return Result{}, errRange
 			}
 			entry.Min1 = min(entry.Min1, n1)
 			entry.Min2 = min(entry.Min2, n2)
@@ -284,7 +223,10 @@ func Run(data market.Data, c Config, detail string) (Result, error) {
 			}
 			if h == c.Horizon {
 				if selected {
-					out.Legs = fills(data, c.Positions, entry)
+					out.Legs, err = history.fills(c.Positions, i, i+entry.ExitDay)
+					if err != nil {
+						return Result{}, err
+					}
 				}
 				entry.End = today.date
 				out.Entries = append(out.Entries, entry)

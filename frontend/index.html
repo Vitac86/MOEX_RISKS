@@ -10,6 +10,7 @@
   <script src="app.js" defer></script>
   <script src="workbench.js" defer></script>
   <script src="desk.js" defer></script>
+  <script src="universe.js" defer></script>
 </head>
 <body>
 <header>
@@ -57,7 +58,7 @@
   <div class="line"><div id="logMode" class="tabs"><button class="active" data-id="open">Позиции</button><button data-id="log">Журнал сделок</button></div><div id="ledgerActions"></div></div>
   <div id="holdings"></div>
  </div>
- <footer>Оценка движения цены использует текущую стоимость шага. Фандинг трёх валютных контрактов показан отдельно. Комиссии, прошлые курсовые переоценки и исполнение не включены. Обеспечение по INITIALMARGIN приведено для справки. Сделки хранятся на компьютере и не отправляются брокеру.</footer>
+ <footer>Оценка движения цены использует текущую стоимость шага. Фандинг вечных контрактов и доступные дивидендные поправки показаны отдельно. Комиссии, прошлые курсовые переоценки и поставка не включены. Обеспечение по INITIALMARGIN приведено для справки. Сделки хранятся на компьютере и не отправляются брокеру.</footer>
 </div>
 <div id="researchPage" hidden>
 <div id="researchNav" class="line">
@@ -66,9 +67,9 @@
     <button data-id="trades">Сделки</button>
     <button data-id="capital">Капитал</button>
     <button data-id="stress">Стресс-тест</button>
-    <button data-id="book">Валютные позиции</button>
+    <button data-id="book">Открытые позиции</button>
   </nav>
-  <div class="muted"><i class="dot" id="dataDot"></i><span id="asof"></span> · USD, EUR, CNY</div>
+  <div class="muted"><i class="dot" id="dataDot"></i><span id="asof"></span> · RFUD</div>
 </div>
 <div id="notice" hidden role="status"></div>
 <main id="lab">
@@ -96,7 +97,9 @@
   <div class="line period"><h3>Период данных</h3><button class="link" id="all">Весь</button></div>
   <div class="date-pair"><input type="date" id="from" aria-label="Начало периода" min="2022-12-05"><input type="date" id="to" aria-label="Конец периода"></div>
   <button class="link" id="since">С 1 апреля 2025 года</button>
-  <div class="note">Фандинг учтён ежедневно. Модель ГО не учитывает лимиты концентрации и межконтрактные скидки.</div>
+  <div id="factorOptions" hidden><label for="fixedStep">Стоимость пункта</label>
+  <select id="fixedStep"><option value="">По дням · оценка</option><option value="fixed">Зафиксировать по снимку</option></select></div>
+  <div class="note">Фандинг учтён для вечных контрактов. Модель ГО не учитывает лимиты концентрации и межконтрактные скидки.</div>
 </aside>
 <section class="content">
   <div class="line top">
@@ -105,6 +108,7 @@
       <div class="step"><button id="minus" aria-label="На день меньше">−</button><input id="horizon" type="number" min="1" max="1000"><button id="plus" aria-label="На день больше">+</button></div>
     </div>
   </div>
+  <div class="model-basis" hidden id="modelBasis"></div>
   <div id="invalid" role="alert" hidden></div>
   <div id="extra" hidden></div>
   <div id="result">
@@ -145,7 +149,7 @@
 </main>
 <main id="tracking" hidden>
 <aside>
- <div class="line"><h2>Валютный сценарий</h2><button class="link" id="copyBook">Из модели</button></div>
+ <div class="line"><h2>Мой сценарий</h2><button class="link" id="copyBook">Из модели</button></div>
  <label for="realCash">Внесено на счёт, ₽</label><input id="realCash" type="number" step="0.01" min="0.01">
  <label for="realLevel">Ставка обеспечения</label><select id="realLevel"></select>
  <section id="realRows"></section>
@@ -153,10 +157,10 @@
  <div class="line save"><button id="saveReal" class="primary">Сохранить</button><button id="undoReal" class="link">Отменить правки</button></div>
  <p class="muted" id="savedStatus"></p>
  <button class="link" id="clearBook" hidden>Удалить сценарий</button>
- <div class="note">Расчёт для трёх валютных контрактов хранится отдельно от журнала. Укажите торговую дату каждой позиции.</div>
+ <div class="note">Сценарий хранится отдельно от журнала. Укажите дату входа по каждой серии. Цены пересчитываются по стоимости шага из снимка ISS.</div>
 </aside>
 <section class="content">
- <div class="line top"><div><h1>Валютные позиции</h1><p class="muted" id="markStamp"></p></div>
+ <div class="line top"><div><h1>Открытые позиции</h1><p class="muted" id="markStamp"></p></div>
  <div class="tabs" id="pricing"><button data-id="fix">По итогам дня</button><button data-id="last">Последняя сделка</button></div></div>
  <div class="line monitorbar">
  <span class="muted">Цены поступают автоматически</span>

@@ -95,3 +95,148 @@ func TestCarryUsesPriorQuantity(t *testing.T) {
 		t.Fatal("later funding used")
 	}
 }
+
+func inventoryFixture() (market.Register, market.Snapshot, market.Data) {
+	step, tick, p, margin := 1., 1., 110., 50.01
+	const day = "2025-04-04"
+	listing := func(code, end string) market.Instrument {
+		return market.Instrument{
+			Segment: "forts", Board: "RFUD", Key: prefix + code, Asset: code, Code: code, Date: day, Expiry: end,
+			Price: &p, Step: &step, Tick: &tick, Lot: &step, Margin: &margin,
+		}
+	}
+	s := market.Snapshot{Day: day, Items: []market.Instrument{
+		listing("EF", "2100-01-01"), listing("EX", "2025-05-10"), listing("PF", "2100-01-01")}}
+	r := market.Register{Cash: 1000, Operations: []market.Operation{
+		{Key: prefix + "EF", Day: "2025-04-01", Lots: 2, Price: 100},
+		{Key: prefix + "EF", Day: "2025-04-02", Lots: -1, Price: 106},
+		{Key: prefix + "EX", Day: "2025-04-03", Lots: -2, Price: 102},
+		{Key: prefix + "PF", Day: "2025-04-01", Lots: -3, Price: 105},
+		{Key: prefix + "PF", Day: "2025-04-02", Lots: 3, Price: 100},
+	}}
+	d := market.Data{Specs: map[string]market.Spec{}, Adjustments: map[string]map[string]int64{"EF": {"2025-04-02": 500, "2025-04-03": 0}}}
+	for _, l := range s.Items {
+		sp, err := market.Contract(l)
+		if err != nil {
+			panic(err)
+		}
+		if !sp.Perpetual {
+			continue
+		}
+		d.Specs[sp.Code] = sp
+		for i, b := range series(10000, 10000, 10000, 10000).Bars {
+			b.Code = sp.Code
+			*b.Funding = []int64{9999, 100, 200, 9999}[i]
+			d.Bars = append(d.Bars, b)
+		}
+	}
+	return r, s, d
+}
+func TestCarryForNonCurrencyPerpetualAndClosedSeries(t *testing.T) {
+	r, _, d := inventoryFixture()
+	a := CurrencyCarry(r, d, "2025-04-03")
+	if len(a) != 2 || a[0].Code != "EF" || a[1].Code != "PF" || *a[0].Contribution != -4 || *a[1].Contribution != 3 {
+		t.Fatal(a)
+	}
+}
+
+func TestIndicativeAccountCompleteAndPartial(t *testing.T) {
+	r, s, d := inventoryFixture()
+	mark := func(asOf string) Inventory {
+		x, err := MarkLedger(r, s.Day, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		EnrichInventory(&x, r, d, asOf, s)
+		return x
+	}
+	const yesterday = "2025-04-03"
+	a := mark(yesterday)
+	if a.Issue != "" || a.Equity == nil || *a.Equity != 1024 || *a.NPR1 != 873.97 || *a.NPR2 != 948.985 || *a.Carry[0].Adjustment != 10 || *a.Carry[1].Adjustment != 0 || a.Carry[0].Until != yesterday {
+		t.Fatal(a)
+	}
+	fail := func(asOf string) Inventory {
+		x := mark(asOf)
+		if x.Issue == "" || x.Equity != nil || x.NPR1 != nil || x.NPR2 != nil {
+			t.Fatal("partial account", x)
+		}
+		return x
+	}
+	r.Cash = 0
+	fail(yesterday)
+	r.Cash = 1000
+	s.Items[1].Date = yesterday
+	fail(yesterday)
+	s.Items[1].Date = s.Day
+	s.Items[1].Margin = nil
+	fail(yesterday)
+	s.Items[1].Margin = s.Items[0].Margin
+	d.Bars[2].Funding = nil
+	if x := fail(yesterday); x.Carry[0].Contribution != nil || x.Carry[0].Adjustment == nil {
+		t.Fatal(x.Carry)
+	}
+	f := int64(200)
+	d.Bars[2].Funding = &f
+	delete(d.Adjustments["EF"], yesterday)
+	if x := fail(yesterday); x.Carry[0].Contribution == nil || x.Carry[0].Adjustment != nil {
+		t.Fatal(x.Carry)
+	}
+	d.Adjustments["EF"][yesterday] = 0
+	d.Bars = d.Bars[:2]
+	fail(yesterday)
+	// Unknown series must not be silently excluded even when flat.
+	s.Items = s.Items[:2]
+	fail(yesterday)
+}
+
+func TestCarryPriorQuantityAtReversalAndGap(t *testing.T) {
+	r, s, d := inventoryFixture()
+	r.Operations = []market.Operation{{Key: prefix + "EF", Day: "2025-04-01", Lots: 1, Price: 100}, {Key: prefix + "EF", Day: "2025-04-02", Lots: -4, Price: 100}}
+	a := CurrencyCarry(r, d, "2025-04-03")
+	if len(a) != 1 || *a[0].Contribution != 5 || *a[0].Adjustment != 5 {
+		t.Fatal(a)
+	}
+	d.Bars = d.Bars[:2]
+	a = CurrencyCarry(r, d, "2025-04-03")
+	if a[0].Contribution != nil || a[0].Issue == "" {
+		t.Fatal(a)
+	}
+	r.Operations = []market.Operation{{Key: prefix + "EF", Day: s.Day, Lots: -1, Price: 100}}
+	a = CurrencyCarry(r, d, "2025-04-03")
+	if *a[0].Contribution != 0 || *a[0].Adjustment != 0 {
+		t.Fatal(a)
+	}
+}
+
+func TestInventoryHalfKopeckViolation(t *testing.T) {
+	r, s, d := inventoryFixture()
+	r.Cash = 25
+	r.Operations = []market.Operation{{Key: prefix + "EX", Day: s.Day, Lots: 1, Price: 110}}
+	v, err := MarkLedger(r, s.Day, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnrichInventory(&v, r, d, "2025-04-03", s)
+	if v.NPR2 == nil || *v.NPR2 != -.005 || *v.NPR1 != -25.01 || len(v.Carry) != 0 {
+		t.Fatal(v)
+	}
+}
+
+func TestInventoryRejectsTradesOutsideSeriesLifetime(t *testing.T) {
+	r, s, d := inventoryFixture()
+	r.Operations = []market.Operation{
+		{Key: prefix + "EX", Day: "2025-04-01", Lots: 1, Price: 100},
+		{Key: prefix + "EX", Day: "2025-04-03", Lots: -1, Price: 102},
+	}
+	for _, bounds := range [][2]string{{"2025-04-02", "2025-05-01"}, {"2025-03-01", "2025-04-02"}} {
+		s.Items[1].FirstDay, s.Items[1].Expiry = bounds[0], bounds[1]
+		v, err := MarkLedger(r, s.Day, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		EnrichInventory(&v, r, d, "2025-04-03", s)
+		if v.Equity != nil || v.Issue == "" {
+			t.Errorf("reused or expired series %v produced an account: %+v", bounds, v)
+		}
+	}
+}

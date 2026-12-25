@@ -1,24 +1,60 @@
-# Windows smoke test and debugging prompt
+# Проверка MOEX Risks 0.6.0 на Windows x64
 
-Use this prompt with a local Codex session in a checkout of this repository if native testing or troubleshooting is needed.
+Контрольный список для локальной проверки и отладки. Отмечайте фактически выполненные пункты. Отдельно запишите, что не удалось проверить из-за отсутствия сети, данных ISS или среды Windows.
 
-> Work in the Vitac86/MOEX_RISKS checkout on Windows x64. Read AGENTS.md, README.md and docs/METHOD.md. Check git status and preserve my changes. Build with build.cmd and run build/MOEX_Risks.exe. Verify the actual WebView2 bindings, first launch and the existing-cache path. If startup fails, build a console diagnostic binary with go build -buildvcs=false -tags desktop,production -o build/debug.exe . and capture the minimal relevant error. Use a disposable user-data directory for tests and leave my original cache intact.
->
-> Check live anonymous MOEX ISS data for USDRUBF, EURRUBF and CNYRUBF using the existing HTTPS client. Validate all history pages, timestamps, SETTLEPRICE and SWAPRATE. A delayed HTTP 200 marked denied is usable if the requested data is present. Keep certificate and hostname verification on. If TLS fails, inspect the verified chain requirements and fix client-scoped trust only. Do not change Windows trust, collect secrets or use unofficial data.
->
-> Test an offline restart, a failed refresh, the historical rates loader for a short period after 2025-04-01 and cancellation/resume. A missing rate must exclude a scenario. Check a multi-leg long/short portfolio with fixed RUB capital, insufficient entry cash, the horizon control, common sample, both event filters and the per-entry journal. Compare a few entries by hand. Ensure funding starts after entry and the two thresholds are tested strictly. Never publish market data or local paths.
->
-> Verify an upgrade with a copy of a 0.1.0 or 0.2.0 cache. Confirm that completed rate dates are skipped and that the progress counter tracks saved days. Check 1,001 lots, 25,000 lots and 1,000,000 lots in each direction and reject fractional amounts or larger sizes. Confirm the three groups below the chart add up to the eligible entries and each opens the right journal filter. Verify that insufficient fixed RUB cash shows the minimum entry margin and shortfall.
+## Подготовка
 
->
-> For 0.3.0, reconcile the trade journal with the first negative NPR2 day, even if it recovers. Verify that only the optional hypothetical continuation includes later dates. Check entry-specific deposits, long and short funding, break-even, the time distribution and unique first-hit dates. Compare the capital threshold and one kopeck less. Test zero extra sessions in stress mode and a mixed portfolio.
->
-> Save a synthetic open portfolio with distinct entry dates, restart, and compare the daily and LAST marks. Validate the funding cutoff, a missing MR1, mismatched quote dates and offline behavior. With consent on the test machine, test five-minute polling and a native Windows notification. Disable polling and erase the synthetic portfolio via the UI. Do not copy real data into tests.
->
-> For 0.4.0, use a separate profile. Verify the one-time transfer from the previous currency book into an empty ledger, offline startup, RFUD refresh, reconnect, daily history and search, favorite persistence, an expired code, a missing tick value, partial closes, same-day reversal and revision conflicts between two instances. Compare the displayed market timestamp, last price and margin to the original anonymous ISS response. Confirm there are no manual data download steps.
->
-> For 0.4.1, start with a disposable copy of a 0.4.0 database containing the RFUD historical seed. Keep the sources dialog open during the first successful market poll. Check that the view changes from historical to current even if fewer than half as many codes arrive. Verify coverage, time of the next poll and missing fields against ISS. Confirm the new snapshot and journal survive an offline restart.
->
-> For 0.5.0, switch from H to «ISS · Вся история» and test March through April 2025. Check limits for March 31 and rclimits (H) for April 1 against their original ISS responses. Confirm a trade spans the switch without restarting funding. Test early dates in December 2022 and mid-2024. Verify the per-portfolio rate counts, full-period selection, and missing dates. Use a disposable database to confirm cached category rows are reused across restarts. Switching back to H must restore the April cutoff.
->
-> Reproduce any failure with a minimal synthetic regression test, fix the root cause, run tests and rebuild. Summarise what was actually verified in Russian, give the path to the executable and state any unresolved limitation. Leave changes locally for review unless I ask you to push.
+- Прочитайте [правила разработки](../AGENTS.md), [инструкции](../README.md) и [методику](METHOD.md). Проверьте `git status`, сохраните изменения пользователя. Для тестов возьмите отдельный профиль Windows с WebView2 либо одноразовую виртуальную машину. Оригинальную базу и рабочий профиль WebView2 не изменяйте.
+- Закройте старые экземпляры. Выполните из корня репозитория в PowerShell
+
+```powershell
+.\build.cmd
+go vet ./...
+.\build\MOEX_Risks.exe
+```
+
+- Если окно не открывается, соберите диагностическую версию с консолью и сохраните только относящуюся к сбою часть сообщения
+
+```powershell
+go build -buildvcs=false -tags desktop,production -o build/debug.exe .
+.\build\debug.exe
+```
+
+- Для проверки интерфейса используйте реальное окно WebView2. При установленном Node.js дополнительно выполните `node --test tests/sort.test.cjs tests/rates.test.cjs`. Проверки JavaScript не заменяют запуск EXE.
+
+## Первый запуск, обновление и сеть
+
+- На чистом профиле проверьте запуск, доступность методов Go из WebView2, автоматическое получение таблицы RFUD, время снимка и охват полей в статусе ISS. Проверьте поиск и избранное. Сопоставьте несколько строк со структурированным ответом ISS по BOARDID и SECID. Различайте LAST, SETTLEPRICE, TIME, SYSTIME и IMTIME.
+- При переходе с копии старой базы 0.1–0.3 убедитесь, что сохранённые ставки переиспользуются, а перенос старого валютного сценария в пустой журнал при доступном профиле происходит один раз. Проверьте перезапуск с профилем 0.5.0 и сохранённым выбором категории.
+- Для копии профиля 0.4.0 с архивом RFUD откройте статус источника во время первого опроса. Текущая таблица должна заменить архив, даже если в ней меньше половины прежнего количества строк. Убедитесь, что архив без условий серии не даёт вымышленной стоимости шага или ГО. Сверьте даты, счётчики и время следующего опроса.
+- Проверьте закрытие, запуск без сети, восстановление соединения и использование сохранённых рядов. Имитацию ошибок пагинации, HTTP 429 и обрыва запроса проводите на тестовых ответах. Успешно записанные даты не должны пропадать после отмены или сбоя. HTTP 200 с отметкой denied пригоден только при наличии требуемых полей, строк и дат.
+- При проблемах TLS проверяйте цепочку доверия клиента ISS. Сохраняйте проверку сертификата и имени хоста. Не меняйте системное хранилище доверия. Ключи и сторонние источники приложению не нужны.
+
+## От рынка до исторической модели
+
+1. Выберите на рынке одиночный фьючерс с экспирацией и нажмите «Анализ риска →». Убедитесь, что подставилась одна длинная позиция по выбранному коду. Добавьте короткую позицию по вечному контракту вне валютной тройки, затем валютный контракт. Проверьте поиск по коду и базовому активу, фильтры, запрет повторной позиции по тому же коду и замену состава.
+2. Убедитесь, что история запрашивается по выбранным сериям, без загрузки полного архива каждой строки рынка. Быстро смените код во время загрузки. В итоговой модели должны быть только последние выбранные коды. Проверьте сохранение завершённых запросов, доступ к истории после перезапуска и повторную загрузку новых сессий.
+3. Сравните дату первой доступной сессии с началом обращения всех выбранных серий, а последнюю — с ближайшим последним днём торгов. Не должно быть входов, требующих дней за экспирацией, объединения двух разных серий или подмены пропущенного дня соседним.
+4. Переключите «По дням · оценка» и «Зафиксировать по снимку». Проверьте вручную дневной множитель по STEPPRICE / MINSTEP либо OPENPOSITIONVALUE / OPENPOSITION / SETTLEPRICE. При нулевом открытом интересе и отсутствии дневного шага неполная дата исключается в первом режиме. Во втором проверьте применение одного множителя из снимка и предупреждение о допущении.
+5. Сравните дневную историю USDRUBF, EURRUBF и CNYRUBF с ISS, включая все страницы, цены и SWAPRATE. Для IMOEXF проверьте соответствие IMOEXDIV. Для SBERF или GAZPF проверьте дивиденд, лот, знак лонга и шорта. Отдельно проверьте нулевое и отсутствующее начисление. По обычной серии с экспирацией отсутствие SWAPRATE не должно исключать день.
+6. Выберите «ISS · Вся история» на валютном контракте. Сравните базовую MR1 из limits за 31.03.2025 и MR1 уровня H из rclimits за 01.04.2025. Проверьте непрерывность позиции и фандинга через смену источника. Проверьте декабрь 2022 года, середину 2024 года и возврат к отдельной категории с отсечкой 01.04.2025. Сверьте покрытие ставок именно по выбранному составу. Пропуски MR1 должны исключать затронутые входы.
+7. Проверьте 1 001, 25 000 и 1 000 000 контрактов в обе стороны, дробные значения и превышение лимита. Для непосильного фиксированного капитала проверьте минимальное ГО и недостачу. Для чрезмерного номинала требуется контролируемая ошибка вместо переполнения.
+
+## Числовые проверки на синтетических данных
+
+- Один USDRUBF, взнос 20%, вход по 83. Номинал равен 83 000 ₽, капитал — 16 600 ₽. При цене на следующий день 82, SWAPRATE 0,03 и ставке 15% результат составит −1 030 ₽, средства — 15 570 ₽, ГО — 12 300 ₽, НПР1 — 3 270 ₽, НПР2 — 9 420 ₽. Фандинг дня входа исключён.
+- Один лонг без фандинга. Цены 100, 100, 90, множители 1, 2, 2 ₽. Дневная переоценка после входа равна 0 и −20 ₽. При неизменной цене рост рублёвого номинала не должен попадать в прибыль.
+- Для 100 сессий без пропусков и достаточного капитала срок 10 даёт 90 входов. При единой выборке и максимуме 30 останется 70 входов. Проверьте обе линии, фильтры, сумму трёх непересекающихся групп, сортировку всех страниц, переход по дате и раскрытие подробностей по контрактам.
+- При последовательности НПР2 в рублях 100, 0, −50, −120, 80 выход происходит на 3-й день. Ноль не считается нарушением. В журнале сделки последующие дни видны только при включении продолжения. Минимум на всём сроке равен −120 ₽. Проверьте время до события, уникальные даты, расходы и безубыточность.
+- В подборе капитала сравните полученный порог и на одну копейку меньше. Проверьте сохранение соотношения лонга и шорта при изменении объёма. В стресс-тесте задайте ноль дополнительных сессий и нулевые изменения. Средства и ГО до и после должны совпасть. Затем измените цены, ставки и начисления одновременно.
+
+## Портфель и сохранённый сценарий
+
+- На тестовом журнале проверьте добавление, частичное закрытие и переворот в один день, изменение и удаление сделки, сохранение избранного и конфликт правок между двумя экземплярами приложения. После перезапуска суммы и порядок операций должны сохраниться.
+- Сверьте по одному вечному контракту остаток до сделок каждого дня. Проверьте фандинг и дивидендную поправку в день закрытия, вклад полностью закрытых позиций и исключение начислений в день входа. Сумма взноса, переоценки, реализованной части и начислений должна совпасть со средствами. Проверьте вычитание справочного ГО и его половины. При пропуске начисления, неизвестном коде, истёкшей открытой серии, разных датах котировок или отсутствии стоимости шага общий итог должен быть недоступен.
+- Нажмите «В анализ риска →». Проверьте чистые остатки и заданный взнос. Закрытые серии и прежние цены исполнения не должны переноситься как новые входы. Убедитесь, что сам журнал и ранее сохранённый сценарий не изменились.
+- Сохраните отдельный сценарий с разными датами открытия. Проверьте после перезапуска дневную оценку, LAST, время каждой котировки, границу начислений, отсутствие MR1 и несовпадение дат. Проверьте отказ в текущей оценке истёкшей серии при сохранении исторического анализа. Если на тестовом компьютере разрешены уведомления, проверьте пятиминутный опрос и уведомление Windows. Затем отключите уведомления и удалите только синтетический сценарий.
+
+## Задание для локальной отладки
+
+В рабочей копии Vitac86/MOEX_RISKS выполните относящиеся к проблеме проверки выше. Воспроизведите сбой небольшим синтетическим тестом, устраните причину, выполните `go test ./...`, `go vet ./...`, пересоберите EXE и повторите проверку в WebView2. В отчёте на русском укажите версию Windows, проверенные действия, результат, расположение сборки и оставшиеся ограничения. Не добавляйте в репозиторий пользовательские базы, реальные выгрузки, личные пути и исполняемые файлы. Оставьте изменения локально для просмотра.

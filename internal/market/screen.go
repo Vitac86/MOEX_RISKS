@@ -4,7 +4,7 @@ package market
 // Missing numeric fields are distinct from a published zero.
 type Instrument struct {
 	Key, Segment, Board, Code, Name, Asset, Expiry, Kind, Title                   string
-	Date, Clock, Stamp, Basis, IMTime                                             string
+	FirstDay, Date, Clock, Stamp, Basis, IMTime                                   string
 	Price, Change, Volume, Interest, Step, Tick, Lot, Margin, Funding, Settlement *float64
 }
 
@@ -15,8 +15,8 @@ type Snapshot struct {
 }
 
 type Observation struct {
-	Day                              string
-	Price, Volume, Funding, Interest *float64
+	Day                                                                         string
+	Price, Volume, Funding, Interest, OpenValue, DailyStep, DailyTick, DailyLot *float64
 }
 
 type Operation struct {
