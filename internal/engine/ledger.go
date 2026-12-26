@@ -10,16 +10,20 @@ import (
 	"github.com/Vitac86/MOEX_RISKS/internal/market"
 )
 
-// Price-only estimates in RUB at the latest tick value. Never merge with
-// funded historical P&L or infer daily clearing cash flows from current FX.
+// MarkLedger establishes quantities, contract checks and a snapshot estimate.
+// RepriceLedger replaces estimated P&L using daily marks before account valuation.
 type Holding struct {
 	Key, Code, LastDay, Issue  string
 	Lots                       int
 	Average, ClosedPoints      float64
 	OpenRub, ClosedRub, Margin *float64
+	VMThrough, VMNote          string
+	VMDaily                    bool
+	VMPrice                    *float64
+	hasClose                   bool
 }
 type Inventory struct {
-	ArchivedTicks                 []string
+	ArchivedTicks, VMNotes        []string
 	Carry                         []Accrual
 	Rows                          []Holding
 	OpenCount, Marked, WithMargin int
@@ -70,6 +74,7 @@ func Apply(r market.Register, day string) ([]Holding, error) {
 		case (h.Lots > 0) == (o.Lots > 0):
 			h.Average += (o.Price - h.Average) * float64(o.Lots) / float64(n)
 		default:
+			h.hasClose = true
 			reduced := h.Lots
 			if n != 0 && (n > 0) == (h.Lots > 0) {
 				reduced = -o.Lots
@@ -210,6 +215,14 @@ func CurrencyCarry(r market.Register, d market.Data, asOf string) []Accrual {
 	}
 	bars := byDate{}
 	var dates []string
+	// A missing day in every selected series still matters when another
+	// RFUD contract confirms that a settlement session existed.
+	for _, day := range d.Calendar {
+		if day <= asOf && bars[day] == nil && market.Date(day) {
+			bars[day] = map[string]market.Bar{}
+			dates = append(dates, day)
+		}
+	}
 	for _, b := range d.Bars {
 		if changes[b.Code] == nil || b.Date > asOf {
 			continue

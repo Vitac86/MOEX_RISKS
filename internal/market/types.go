@@ -59,6 +59,7 @@ type Spec struct {
 	SuggestedPPM                  int64
 }
 type Data struct {
+	Calendar    []string // independently confirmed RFUD dates
 	Specs       map[string]Spec
 	Moves       map[string]map[string]int64
 	Factors     map[string]map[string]float64

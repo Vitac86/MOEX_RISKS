@@ -98,6 +98,18 @@ func calendar(d market.Data, specs map[string]market.Spec, from, to string, actu
 			from = max(from, date)
 		}
 	}
+	// A common hole is invisible when only the selected series are inspected.
+	// Do not extend the beginning or end beyond the selected observations.
+	lo, hi := "9999-12-31", ""
+	for day := range quotes {
+		lo = min(lo, day)
+		hi = max(hi, day)
+	}
+	for _, day := range d.Calendar {
+		if day >= lo && day <= hi && quotes[day] == nil && market.Date(day) {
+			quotes[day] = map[string]market.Bar{}
+		}
+	}
 	dates := make([]string, 0, len(quotes))
 	for date := range quotes {
 		if actual || date >= from {

@@ -1,0 +1,45 @@
+#preferences{padding:0 6px;color:#4b607d}
+#warning{display:flex;justify-content:center;align-items:center;gap:14px}
+#watchBar{background:white;padding:12px 16px;border:1px solid var(--line);border-radius:11px;font-size:13px;margin-bottom:15px}
+#watchBar .line{gap:16px;flex-wrap:wrap}
+#watchBar .muted{font-size:12px}
+#modal:has(#watchForm){width:600px}
+#watchForm h2,#watchForm .line,#modal .watch-intro~h2{margin:18px 0 7px}
+#watchForm h2{font-size:15px}
+#watchForm .line h2,#watchForm>h2:first-child{margin:0}
+#watchForm .inline{margin-top:7px;gap:9px;color:var(--ink);font-weight:450}
+#watchForm .inline input,#riskPage .inline input{margin:0;accent-color:var(--blue);width:16px;height:16px}
+#watchForm .work-note{font-size:13px;line-height:1.42;margin:8px 0;overflow-wrap:anywhere}
+#watchForm .order-grid label{margin-top:10px}
+#watchForm .line:last-child{position:sticky;bottom:0;background:#fff;margin-bottom:0;padding-top:9px;border-top:1px solid var(--line)}
+#modal .watch-intro~.scroll{max-height:32vh}
+#modal .watch-intro~.line{margin:18px 0}
+.risk-panel.panel{overflow:hidden;margin-top:16px;padding:0}
+.risk-fields,.risk-pager{padding:15px 18px;gap:13px;flex-wrap:wrap}
+.risk-fields select{width:auto}
+.risk-fields .inline{margin:0;gap:8px;cursor:pointer}
+#riskSearch{width:clamp(175px,18vw,280px)}
+#riskData .scroll{margin:0;max-height:calc(100vh - 395px);min-height:245px;scrollbar-width:thin}
+#riskData td{padding:10px 14px}
+#riskData th{padding:12px 14px}
+#riskData .cell button{justify-content:flex-start;font-size:13px;font-weight:650}
+#riskData .empty-ledger{padding:88px 10px}
+.changed{color:#245bd4}
+.risk-pager{border-top:1px solid var(--line)}
+.risk-pager button{height:30px}
+@media(max-width:1130px){
+ #areas button{font-size:13px;padding-left:7px;padding-right:7px}
+ #areas{margin-left:3px}
+ #riskData td,#riskData th{padding:9px;font-size:12px}
+ .risk-fields{gap:8px;padding:12px}
+ .risk-fields :is(input,button,label,select){font-size:12px}
+ .risk-fields .tabs button{padding:0 8px}
+ #watchBar{padding:10px 12px}
+ #watchBar .line{gap:9px}
+}
+@media(max-width:1030px){
+ header .brand{font-size:17px}
+ header .brand svg{height:27px}
+ #areas button{font-size:12px}
+ header #data{padding:0 6px}
+}

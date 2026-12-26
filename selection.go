@@ -134,6 +134,7 @@ func (a *App) researchData(c engine.Config, fixed bool) (market.Data, error) {
 			d.Adjustments[s.Code] = adj
 		}
 	}
+	d.Calendar = a.calendarDays()
 	if c.Level != "FIX" {
 		d.Rates, err = a.db.ReadRates(assets, c.From, c.To)
 	}
@@ -203,7 +204,7 @@ func mergeObservations(old, rows []market.Observation, from, to string) ([]marke
 	return append(merged, rows...), nil
 }
 
-func (a *App) refreshSeries(ctx context.Context, s market.Spec, l market.Instrument, until string) error {
+func (a *App) updateSeries(ctx context.Context, s market.Spec, l market.Instrument, until string) error {
 	if market.Assets[s.Code] != "" {
 		legacy, err := a.db.Read()
 		if err != nil {
@@ -289,6 +290,7 @@ func (a *App) SyncSelection(c engine.Config, book []string, bookLevel string) (s
 	ctx, cancel := context.WithCancel(context.Background())
 	a.stop = cancel
 	a.mu.Unlock()
+	defer a.wakeMonitor(false)
 	defer func() { cancel(); a.mu.Lock(); a.stop = nil; a.progress = ""; a.mu.Unlock() }()
 	universe, err := a.Universe()
 	if err != nil {
@@ -320,7 +322,7 @@ func (a *App) SyncSelection(c engine.Config, book []string, bookLevel string) (s
 	}
 	for _, o := range reg.Operations {
 		k := strings.TrimPrefix(o.Key, "forts/RFUD/")
-		if universe[k].Spec.Perpetual {
+		if sp := universe[k].Spec; sp.Code != "" && o.Day >= sp.FirstDay && o.Day <= sp.Expiry {
 			add(k)
 		}
 	}

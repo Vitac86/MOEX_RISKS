@@ -1,6 +1,6 @@
 'use strict';
 // The table holds the whole RFUD snapshot. Only the visible page creates DOM rows.
-const REFRESH_MS=60000, PAGE_SIZE=14, HISTORY_TTL=30*60000;
+const PAGE_SIZE=14, HISTORY_TTL=30*60000;
 const idOf=code=>'forts/RFUD/'+code;
 const moscowDay=()=>new Date(Date.now()+10800000).toISOString().slice(0,10);
 const stampRu=t=>t?new Date(t).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
@@ -11,14 +11,15 @@ const exp=l=>!l.Expiry?'—':l.Expiry>='2099-01-01'?'Вечный':date(l.Expiry
 const typeOf=l=>l.Expiry>='2099-01-01'?'perp':l.Expiry?'term':!l.Asset||l.Code.endsWith('_CLT')?'other':'unknown';
 const toned=(n,text)=>el('span',text,n>0?'plus':n<0?'minus':'');
 let area='market',segment='all',pageIndex=0,sortBy='Volume',ascending=false;
-let snapshot={},marketStamp='',listings=[],byKey=new Map(),selected='',typed='',polling=false,problem='',lastPoll='',nextPoll='',failures=0;
+let snapshot={},marketStamp='',listings=[],byKey=new Map(),selected='',typed='',polling=false,problem='',lastPoll='',nextPoll='';
 let register={Version:0,Operations:[],Stars:[],Cash:0},inventory={Rows:[]},held=new Set(),logMode='open',lockWrite=false;
 let metric='Price',daysBack=90,trendKey='',trend=null,chartVersion=0,trendDue=0,markSeq=0;
 function selectArea(id){
  area=id;tabs('areas',id);paintStatus();
- for(const k of ['market','ledger','research'])$(k+'Page').hidden=k!==id;
+ for(const k of ['market','ledger','research','risk'])$(k+'Page').hidden=k!==id;
  if(id==='research'){renderSection();if(section==='book')renderBook();requestAnimationFrame(plot)}
  if(id==='ledger')drawLedger();
+ if(id==='risk')loadRisk(true);
  if(id==='market'){drawMarket();loadChart()}
 }
 function nextCheck(){
@@ -31,6 +32,7 @@ function sourceStatus(){
   pair('Торговая дата',date(snapshot.Day)),pair('Время данных ISS, МСК',marketStamp||'—'),
   pair('Последнее успешное обновление рынка, МСК',stampRu(snapshot.Received)),
   pair('Последняя проверка, МСК',stampRu(lastPoll)),pair('Следующая проверка',nextCheck()));
+ appendWatchStatus(box);
  if(problem)box.append(hint('Последний запрос · '+problem));
  if(listings.length){
   const count=fn=>fmt(listings.filter(fn).length);
@@ -51,8 +53,9 @@ function deskHelp(){
  modal('Как читать рынок и портфель',
   title('Источник и цена'),hint('Коды и значения берутся из ISS Московской биржи. В колонке цены указан источник — последняя сделка LAST либо расчётная цена SETTLEPRICE. Изменение LAST измеряется к цене последней сделки предыдущего дня, расчётной цены — к предыдущей расчётной цене. Нулевое значение фандинга отличается от пропуска.'),
   title('Как записывать сделки'),hint('Одна строка в журнале — одна покупка или продажа. Внутри дня важен порядок ввода. Сделка в сторону позиции меняет среднюю цену. Встречная сделка сокращает позицию, закрывает её либо открывает остаток в противоположную сторону. Исполнение и перенос на другую серию вносятся вручную.'),
-  title('Что входит в оценку'),hint('Движение цены в рублях = (цена оценки − средняя цена входа) × контракты со знаком × STEPPRICE / MINSTEP. Закрытая часть рассчитана по цене встречной сделки с тем же текущим множителем. Исторический курс мог отличаться. Фандинг вечных контрактов и доступные дивидендные поправки показаны отдельно по ежедневному остатку до сделок дня. Комиссии и поставка не включены. Если данных хотя бы по одной позиции не хватает, общий показатель скрыт.'),
+  title('Что входит в оценку'),hint('Результат складывается из дневных изменений расчётной цены с учётом стоимости шага каждого дня. День сделки считается от цены исполнения. Для открытого остатка добавляется переоценка до доступной цены. Подстановки и пропуски отмечены в портфеле. Фандинг вечных контрактов и доступные дивидендные поправки показаны отдельно по ежедневному остатку до сделок дня. Комиссии и поставка не включены. Если данных хотя бы по одной позиции не хватает, общий показатель скрыт.'),
   title('Обеспечение'),hint('Справочная сумма равна INITIALMARGIN × модуль количества контрактов по каждой позиции. Концентрация, сторона сделки и взаимозачёты в этом показателе не учтены. В журнале НПР оценены по справочному ГО снимка. В разделе «Анализ риска» ставки и даты выбираются отдельно для моделирования. Переносится открытый остаток по каждому коду. Вход моделируется заново на каждую дату.'),
+  title('Контроль портфеля'),hint('Фоновые проверки относятся к открытым остаткам журнала. Запас сравнивается с заданным порогом в рублях или в процентах от справочного ГО. Возраст LAST проверяется отдельно по каждому коду. Данные по ставкам и лимитам сохраняются с момента первого наблюдения. В истории могут быть перерывы.'),
   title('Свежесть данных'),hint('При открытом приложении рынок проверяется автоматически раз в минуту. При ошибках интервал растёт до 15 минут. Бесплатные данные могут запаздывать. Дневная история запрашивается отдельно по вчерашнее число по Москве. Нажмите на статус ISS, чтобы проверить дату данных.'));
 }
 function paintStatus(){
@@ -91,29 +94,13 @@ async function revalue(){
   if(area==='market'){drawMarket();loadChart()}
  }catch(e){if(seq===markSeq){$('accountView').replaceChildren(hint(explain(e)));$('holdings').replaceChildren()}}
 }
-async function poll(){
- if(polling)return;
- polling=true;paintStatus();
- try{
-  const data=await api.PollMarket();
-  if(!data.Items?.length)throw Error('Пустой список RFUD');
-  applySnapshot(data);problem='';failures=0;await getUniverse();await revalue();
-  if(cfg.fixedStep&&section!=='stress'&&section!=='book')queue();
-  if(area==='market')loadChart();
- }catch(e){problem=explain(e);failures++}
- finally{
-  const delay=Math.min(15,2**Math.min(4,Math.max(0,failures-1)))*REFRESH_MS;
-  lastPoll=new Date().toISOString();nextPoll=new Date(Date.now()+delay).toISOString();
-  polling=false;paintStatus();setTimeout(poll,delay);
- }
-}
 async function commit(change){
  if(lockWrite)return false;
  lockWrite=true;
  try{
   const r=structuredClone(register);change(r);
   register=await api.SaveRegister(r);register.Operations??=[];register.Stars??=[];
-  scheduleSelection();await revalue();
+  scheduleSelection();await revalue();poll();
   return true;
  }catch(e){
   if($('modal').open&&$('orderError'))$('orderError').textContent=explain(e);
@@ -339,8 +326,10 @@ function drawLedger(){
  const a=inventory,hs=a.Rows.filter(h=>h.Lots);
  const cov=n=>fmt(n)+' из '+fmt(hs.length)+' позиций';
  $('ledgerStamp').textContent='Капитал '+(register.Cash?cashRu(register.Cash):'не задан')+' · '+fmt(register.Operations.length)+' сделок · Снимок '+date(snapshot.Day);
- const cards=kpis(['Открыто · от цены',cashRu(a.Move),cov(a.Marked)+' · оценка',pnlColor(a.Move)],['Закрыто · от цены',cashRu(a.Closed),a.ArchivedTicks?.length?'Есть архивные шаги':'По текущей стоимости шага',pnlColor(a.Closed)],['Справочное ГО',cashRu(a.Margin),cov(a.WithMargin)]);
+ drawWatchBar();
+ const cards=kpis(['Открытые · ВМ',cashRu(a.Move),cov(a.Marked)+' · оценка',pnlColor(a.Move)],['Закрытые · ВМ',cashRu(a.Closed),a.ArchivedTicks?.length?'Есть архивные шаги':'По журналу сделок',pnlColor(a.Closed)],['Справочное ГО',cashRu(a.Margin),cov(a.WithMargin)]);
  $('accountView').replaceChildren(cards);
+ for(const note of a.VMNotes||[])$('accountView').append(hint(note));
  if(a.ArchivedTicks?.length)$('accountView').append(hint('Для закрытых серий использована последняя сохранённая стоимость шага. '+a.ArchivedTicks.join(', ')));
  if(register.Cash&&hs.length){
   $('accountView').append(kpis(['Средства · оценка',cashRu(a.Equity),'С учётом начислений'],['НПР1 · оценка',cashRu(a.NPR1),'Средства минус ГО',pnlColor(a.NPR1)],['НПР2 · оценка',cashRu(a.NPR2),'Средства минус ½ ГО',pnlColor(a.NPR2)]));
@@ -387,15 +376,15 @@ function drawLedger(){
   const name=button(h.Code,()=>inspect(h.Key),'link');name.disabled=!l;
   const actions=line(button('＋',()=>order(h.Key)),button('Закрыть',()=>order(h.Key,-1,h)));
   actions.firstChild.setAttribute('aria-label','Ещё сделка по '+h.Code);
-  return [name,toned(h.Lots,(h.Lots>0?'Лонг ':'Шорт ')+fmt(Math.abs(h.Lots))),quote(h.Average),l?stack(quote(l.Price),markLabel(l)):'—',toned(h.OpenRub,cashRu(h.OpenRub)),cashRu(h.Margin),l?exp(l):'—',actions];
+  return [name,toned(h.Lots,(h.Lots>0?'Лонг ':'Шорт ')+fmt(Math.abs(h.Lots))),quote(h.Average),h.VMPrice!=null?stack(quote(h.VMPrice),'Расч. · '+date(h.VMThrough)):l?stack(quote(l.Price),markLabel(l)):'—',toned(h.OpenRub,cashRu(h.OpenRub)),cashRu(h.Margin),l?exp(l):'—',actions];
  })));
  const issues=new Map();
  for(const h of hs){
-  const note=h.Issue||(!h.Margin?'Нет опубликованного ГО':'');
+  const note=(h.Issue!==h.VMNote&&h.Issue)||(!h.Margin?'Нет опубликованного ГО':'');
   if(note)issues.set(note,[...(issues.get(note)||[]),h.Code]);
  }
  for(const [text,items] of issues)host.append(hint(items.join(', ')+' · '+text+'.'));
- if(a.Closed==null)host.append(hint('Для части закрытых сделок нет актуальной стоимости шага. Подробности в журнале.'));
+ if(a.Closed==null)host.append(hint('Для закрытых сделок не хватает данных. Проверьте пояснения к оценке.'));
 }
 async function initDesk(){
  tabHandler('areas',selectArea);
@@ -406,13 +395,9 @@ async function initDesk(){
  $('newOrder').onclick=()=>order();$('cashEdit').onclick=editCash;
  const [s,r]=await Promise.all([api.Catalogue(),api.Register()]);
  applySnapshot(s);register=r;register.Stars??=[];register.Operations??=[];
- if(!register.Version&&savedBook){
-  await commit(record=>{
-   record.Cash=savedBook.cash;
-   record.Operations=savedBook.legs.map(p=>({Key:idOf(p.code),Lots:p.dir*p.lots,Price:p.price,Day:p.date}));
-  });
- }
  await revalue();
  selectArea('market');
  poll();
+ setInterval(poll,3000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
 }

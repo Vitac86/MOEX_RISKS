@@ -34,6 +34,9 @@ func Open(path string) (*DB, error) {
 	if err == nil {
 		err = migrateRates(db)
 	}
+	if err == nil {
+		err = migrateRisk(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err

@@ -22,6 +22,10 @@ type feed interface {
 }
 
 type App struct {
+	monitor   monitorCore
+	seriesMu  sync.Mutex
+	backupMu  sync.Mutex
+	dir       string
 	screen    overviewCache
 	db        *cache.DB
 	source    feed
@@ -56,7 +60,7 @@ func openApp(dir, seed string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{db: db}
+	a := &App{db: db, dir: dir}
 	if err := a.restoreDesk(seed); err != nil {
 		a.initError = "Каталог · " + err.Error()
 	}
@@ -419,7 +423,7 @@ func (a *App) Alert(level int) error {
 	a.mu.Lock()
 	alert := a.alert
 	a.mu.Unlock()
-	if level < 1 || level > 2 || alert == nil {
+	if level < 1 || level > 6 || alert == nil {
 		return errors.New("системные уведомления недоступны")
 	}
 	return alert(level)

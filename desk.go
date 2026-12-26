@@ -66,6 +66,9 @@ func latestStamp(s market.Snapshot) string {
 }
 
 func (a *App) PollMarket() (market.Snapshot, error) {
+	return a.pollMarket(context.Background())
+}
+func (a *App) pollMarket(parent context.Context) (market.Snapshot, error) {
 	var empty market.Snapshot
 	source, ok := a.source.(deskSource)
 	if !ok {
@@ -80,7 +83,7 @@ func (a *App) PollMarket() (market.Snapshot, error) {
 	previous := a.screen.current
 	a.screen.Unlock()
 	defer func() { a.screen.Lock(); a.screen.refreshing = false; a.screen.Unlock() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 55*time.Second)
 	defer cancel()
 	data, err := source.Screen(ctx, "forts")
 	if err != nil {
@@ -147,7 +150,11 @@ func (a *App) SaveRegister(r market.Register) (market.Register, error) {
 			return market.Register{}, errors.New("серия не найдена в ISS")
 		}
 	}
-	return a.db.Record(r)
+	saved, err := a.db.Record(r)
+	if err == nil {
+		a.wakeMonitor(true)
+	}
+	return saved, err
 }
 func (a *App) Holdings() (engine.Inventory, error) {
 	reg, err := a.Register()
@@ -159,41 +166,129 @@ func (a *App) Holdings() (engine.Inventory, error) {
 		return engine.Inventory{}, err
 	}
 	v, err := engine.MarkLedger(reg, max(today(), s.Day), s)
-	if err != nil {
+	if err != nil || len(v.Rows) == 0 {
 		return v, err
 	}
 	data, err := a.db.Read()
 	if err != nil {
 		return v, err
 	}
-	universe, err := a.Universe()
-	if err != nil {
-		return v, err
-	}
+	data.Calendar = a.calendarDays()
 	data.Specs = map[string]market.Spec{}
+	data.Adjustments = map[string]map[string]int64{}
+	live := map[string]market.Instrument{}
+	for _, l := range s.Items {
+		live[l.Key] = l
+	}
+
+	// Reconstruct the initial trio's unscaled quotes from their exact 1,000
+	// RUB-per-point storage. All other contracts use their original raw rows.
+	history := map[string][]market.Observation{}
+	for _, b := range data.Bars {
+		row := market.Observation{Day: b.Date}
+		if b.Price != nil {
+			p := float64(*b.Price) / market.CurrencySpec(b.Code).Scale
+			row.Price = &p
+		}
+		history[b.Code] = append(history[b.Code], row)
+	}
+	cutoff := yesterday()
+	asOf := min(cutoff, s.Day)
+	// A Friday balance may be current on Monday. Only shorten an otherwise
+	// missing weekend tail after the anchor and portfolio feeds were checked.
+	weekend := false
+	if s.Day > cutoff && len(data.Calendar) > 0 {
+		last := data.Calendar[len(data.Calendar)-1]
+		if t, e := time.Parse(time.DateOnly, cutoff); e == nil && last < cutoff && (t.Weekday() == time.Saturday || t.Weekday() == time.Sunday) {
+			days := 1
+			if t.Weekday() == time.Sunday {
+				days = 2
+			}
+			friday := t.AddDate(0, 0, -days).Format(time.DateOnly)
+			weekend = last >= friday && a.calendarChecked() >= cutoff
+		}
+	}
+	var known knownSet
+	recovered := false
 	for _, leg := range v.Rows {
-		sp := universe[leg.Code].Spec
-		if sp.Code == "" {
-			continue
+		l, listed := live[leg.Key]
+		if !listed && leg.Lots == 0 && !s.Archive {
+			// The app may have been offline at expiry. Restore a closed series
+			// only from its own identified, dated history, never as a live quote.
+			if known == nil {
+				known, err = a.known()
+				if err != nil {
+					return v, err
+				}
+			}
+			l = known[leg.Code]
+			if l.Key != leg.Key || l.FirstDay == "" || l.Expiry >= s.Day || l.Expiry < leg.LastDay {
+				continue
+			}
 		}
-		data.Specs[leg.Code] = sp
-		if !sp.Perpetual || market.Assets[leg.Code] != "" {
-			continue
-		}
-		sub, e := a.researchData(engine.Config{Level: "FIX", Positions: []engine.Position{{Code: leg.Code}}}, true)
+		sp, e := market.Contract(l)
 		if e != nil {
 			continue
 		}
-		data.Bars = append(data.Bars, sub.Bars...)
-		if sub.Adjustments[leg.Code] != nil {
-			if data.Adjustments == nil {
-				data.Adjustments = map[string]map[string]int64{}
+		if weekend && (leg.Lots != 0 || leg.LastDay > data.Calendar[len(data.Calendar)-1]) && a.historyChecked(leg.Code) < cutoff {
+			weekend = false
+		}
+		data.Specs[leg.Code] = sp
+		if market.Assets[leg.Code] != "" {
+			continue
+		}
+		h, err := a.series(sp)
+		if err != nil {
+			return v, err
+		}
+		if !listed && len(h.Rows) > 0 && !sp.Perpetual {
+			if !recovered {
+				s.Items = s.Items[:len(s.Items):len(s.Items)]
 			}
-			data.Adjustments[leg.Code] = sub.Adjustments[leg.Code]
+			s.Items = append(s.Items, l)
+			recovered = true
+		}
+		history[leg.Code] = h.Rows
+		if !sp.Perpetual {
+			continue
+		}
+		// This copy is only used for funding and dividends. Daily VM gets raw
+		// prices above and never borrows today's point multiplier for older dates.
+		data.AppendSeries(sp, h.Rows, true)
+		if sp.Note != "" {
+			adj := map[string]int64{}
+			for day, div := range h.Dividends {
+				if x := market.Money(&div, sp.FundingScale); x != nil {
+					adj[day] = *x
+				}
+			}
+			data.Adjustments[leg.Code] = adj
 		}
 	}
-	engine.EnrichInventory(&v, reg, data, min(yesterday(), s.Day), s)
-	v.ArchivedTicks = archived
+	if recovered {
+		v, err = engine.MarkLedger(reg, max(today(), s.Day), s)
+		if err != nil {
+			return v, err
+		}
+	}
+	if weekend {
+		asOf = data.Calendar[len(data.Calendar)-1]
+	}
+	engine.RepriceLedger(&v, reg, s, asOf, data.Calendar, history)
+	engine.EnrichInventory(&v, reg, data, asOf, s)
+	if weekend {
+		v.VMNotes = append(v.VMNotes, "Выходные проверены. Последняя известная сессия RFUD — "+asOf)
+	}
+	// A cached reference identifies a delisted code. When its daily history
+	// exists it is used for VM, and the archived tick estimate does not apply.
+	for _, item := range archived {
+		for _, leg := range v.Rows {
+			if !leg.VMDaily && leg.Issue == "" && leg.ClosedRub != nil && strings.HasPrefix(item, leg.Code+" · ") {
+				v.ArchivedTicks = append(v.ArchivedTicks, item)
+				break
+			}
+		}
+	}
 	return v, nil
 }
 
